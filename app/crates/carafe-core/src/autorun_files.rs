@@ -40,9 +40,16 @@ impl AutorunFiles {
             "{key} = {text}",
             apis,
         ));
+        let mut keys = render_keys(settings);
+        keys.push_str(&render_options(
+            settings,
+            SettingFile::Keys,
+            "{key} = {text}",
+            apis,
+        ));
         Self {
             keys_name: format!("{stem}.keys.txt"),
-            keys: render_keys(settings),
+            keys,
             program_name: format!("{stem}.wine-nx.txt"),
             program,
         }
@@ -516,5 +523,22 @@ mod tests {
         assert_eq!(value(&program, "sync"), Some("horizon"));
         assert_eq!(value(&program, "cpu"), Some("fex"));
         assert_eq!(value(&program, "four-cores"), Some("1"));
+    }
+
+    #[test]
+    fn keys_options_are_written_to_keys_file() {
+        let defaults = keys_with(|_| {});
+        assert_eq!(value(&defaults, "pointer-visible"), Some("0"));
+        assert_eq!(value(&defaults, "gyro-mode"), Some("0"));
+
+        let always = keys_with(|s| {
+            s.options.set("pointer-visible", Some("1"));
+            s.options.set("gyro-mode", Some("1"));
+        });
+        assert_eq!(value(&always, "pointer-visible"), Some("1"));
+        assert_eq!(value(&always, "gyro-mode"), Some("1"));
+
+        let hidden = keys_with(|s| s.options.set("pointer-visible", Some("2")));
+        assert_eq!(value(&hidden, "pointer-visible"), Some("2"));
     }
 }

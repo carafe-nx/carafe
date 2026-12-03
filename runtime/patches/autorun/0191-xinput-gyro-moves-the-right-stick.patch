@@ -1,0 +1,67 @@
+Carafe: add gyro aiming onto the right stick in controller mode.
+Calls wine_nx_gyro_velocity from nx_xinput_read with a smooth radial anti-deadzone (faded out as
+physical right-stick deflection increases) so both XInput and the HID gamepad mirror receive
+precise micro-aiming on sThumbRX/sThumbRY alongside physical stick input.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/horizon-wine/source/xinput_unix.c
++++ b/horizon-wine/source/xinput_unix.c
+@@ -1,6 +1,7 @@
+ /* Copyright 2026 Wine-NX contributors. LGPL-2.1-or-later.
+  * The Switch controller behind Wine's XInput DLLs: player 1's pad, handheld
+  * or docked. */
++#include <math.h>
+ #include <pthread.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -16,6 +17,12 @@
+ 
+ extern struct input_profile wine_nx_input_profile;
+ extern uint64_t wine_nx_input_swallowed;
++extern int wine_nx_gyro_velocity( const struct input_profile *profile, u32 style, u64 held, float *vx, float *vy )
++    __attribute__((weak));
++
++#define GYRO_STICK_GAIN     65535.0f  /* full right-stick deflection at 0.5 turns/s (180 deg/s) at 100% */
++#define GYRO_STICK_MIN      4600.0f   /* ~14% radial anti-deadzone so micro-aiming clears game deadzones */
++#define GYRO_STICK_MIN_SOFT 0.025f    /* smoothly ramps anti-deadzone in over 0..0.025 turns/s */
+ 
+ _Static_assert( NX_PAD_A == HidNpadButton_A && NX_PAD_B == HidNpadButton_B && NX_PAD_X == HidNpadButton_X &&
+                 NX_PAD_Y == HidNpadButton_Y && NX_PAD_STICKL == HidNpadButton_StickL &&
+@@ -82,6 +89,37 @@ static void nx_xinput_read( struct nx_xinput_state_params *params )
+         if ((raw.buttons & keyboard) == keyboard) raw.buttons &= ~keyboard;
+         input_map_pad( &wine_nx_input_profile, &raw, &mapped );
+         nx_xinput_map( mapped.buttons, mapped.axis[0], mapped.axis[1], mapped.axis[2], mapped.axis[3], &gamepad );
++        if (wine_nx_gyro_velocity)
++        {
++            float vx = 0, vy = 0;
++
++            if (wine_nx_gyro_velocity( &wine_nx_input_profile, padGetStyleSet( &pad ), raw.buttons, &vx, &vy ))
++            {
++                float gx = vx * GYRO_STICK_GAIN;
++                float gy = -vy * GYRO_STICK_GAIN;
++                float gmag = sqrtf( gx * gx + gy * gy );
++                float vmag = sqrtf( vx * vx + vy * vy );
++                float smag = sqrtf( (float)gamepad.sThumbRX * gamepad.sThumbRX +
++                                    (float)gamepad.sThumbRY * gamepad.sThumbRY );
++
++                if (gmag > 0.0f)
++                {
++                    float t = vmag < GYRO_STICK_MIN_SOFT ? vmag / GYRO_STICK_MIN_SOFT : 1.0f;
++                    float stick_fade = smag < GYRO_STICK_MIN ? 1.0f - smag / GYRO_STICK_MIN : 0.0f;
++                    float boost = GYRO_STICK_MIN * t * stick_fade;
++                    float out_mag = boost + gmag * (32767.0f - boost) / 32767.0f;
++                    float scale = out_mag / gmag;
++                    gx *= scale;
++                    gy *= scale;
++                }
++                int rx = (int)gamepad.sThumbRX + (int)gx;
++                int ry = (int)gamepad.sThumbRY + (int)gy;
++                if (rx > 32767) rx = 32767; else if (rx < -32767) rx = -32767;
++                if (ry > 32767) ry = 32767; else if (ry < -32767) ry = -32767;
++                gamepad.sThumbRX = (SHORT)rx;
++                gamepad.sThumbRY = (SHORT)ry;
++            }
++        }
+         /* The floating keyboard has the controller while it is up (osk.c). */
+         if (wine_nx_osk_visible())
+             memset( &gamepad, 0, sizeof(gamepad) );
