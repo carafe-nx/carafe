@@ -558,6 +558,7 @@ fn build() -> Catalog {
 }
 
 const DEADZONES: [&str; 8] = ["0", "2", "5", "8", "10", "15", "20", "25"];
+const GYRO_SENSITIVITIES: [&str; 9] = ["25", "50", "75", "100", "125", "150", "200", "300", "400"];
 
 fn controls() -> Vec<Setting> {
     use Apply::{Now, Restart};
@@ -594,6 +595,67 @@ fn controls() -> Vec<Setting> {
         )
         .typed(),
         Setting::new("keyboard-auto", Keys, "keyboard-auto", Now, off_on(), 1).typed(),
+        Setting::new(
+            "gyro-mode",
+            Keys,
+            "gyro-mode",
+            Now,
+            vec![
+                is("0", word("off")),
+                is("1", word("gyroAlways")),
+                is("2", word("gyroHold")),
+            ],
+            0,
+        ),
+        Setting::new(
+            "gyro-button",
+            Keys,
+            "gyro-button",
+            Now,
+            ["ZL", "ZR", "L", "R", "L3", "R3", "A", "B", "X", "Y"]
+                .iter()
+                .enumerate()
+                .map(|(i, name)| is(&i.to_string(), text(name)))
+                .collect(),
+            0,
+        )
+        .on("gyro-mode", &[2]),
+        Setting::new("gyro-detached", Keys, "gyro-detached", Now, off_on(), 0)
+            .on("gyro-mode", &[1, 2]),
+        Setting::new(
+            "gyro-joycon",
+            Keys,
+            "gyro-joycon",
+            Now,
+            vec![
+                is("0", word("gyroLeft")),
+                is("1", word("gyroRight")),
+                is("2", word("gyroBoth")),
+            ],
+            2,
+        )
+        .on("gyro-mode", &[1, 2]),
+        Setting::new(
+            "gyro-sensitivity",
+            Keys,
+            "gyro-sensitivity",
+            Now,
+            units("percent", &GYRO_SENSITIVITIES),
+            3,
+        )
+        .on("gyro-mode", &[1, 2]),
+        Setting::new(
+            "pointer-visible",
+            Keys,
+            "pointer-visible",
+            Now,
+            vec![
+                is("0", word("pointerGame")),
+                is("1", word("pointerAlways")),
+                is("2", word("pointerHidden")),
+            ],
+            0,
+        ),
     ]
 }
 

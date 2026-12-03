@@ -1,0 +1,248 @@
+Carafe: drive the mouse pointer or right stick from the Joy-Con gyro and support live pointer
+visibility modes.
+Exports wine_nx_gyro_velocity with 4-sample IMU averaging and a radial deadzone/soft-ramp so
+both mouse pointing and XInput/HID right-stick aiming share smooth, diagonal-preserving motion.
+Pointer visibility supports game-controlled, always shown, and always hidden, evaluated live.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/horizon-wine/source/runtime.c
++++ b/horizon-wine/source/runtime.c
+@@ -1,6 +1,7 @@
+ #include <switch.h>
+ 
+ #include <errno.h>
++#include <math.h>
+ #include <pthread.h>
+ #include <stdarg.h>
+ #include <stdint.h>
+@@ -660,6 +661,14 @@ static struct pointer_cursor wine_nx_cursor =
+ static int wine_nx_cursor_moved;
+ static int wine_nx_cursor_visible = 1;  /* 0 while the program hides the mouse cursor */
+ static int wine_nx_gl_window;  /* an OpenGL window surface owns the screen's NWindow */
++
++static int wine_nx_cursor_shown( void )
++{
++    int mode = __atomic_load_n( &wine_nx_input_profile.pointer_visible, __ATOMIC_RELAXED );
++    if (mode == 1) return 1;
++    if (mode == 2) return 0;
++    return wine_nx_cursor_visible;
++}
+ static int wine_nx_screen_reserved;
+ static int wine_nx_vk_surfaces;
+ static int wine_nx_vk_swapchains;
+@@ -782,7 +791,7 @@ int wine_nx_compositor_enabled(void)
+         pthread_mutex_lock( &wine_nx_fb_mutex );
+         x = (int)wine_nx_cursor.x;
+         y = (int)wine_nx_cursor.y;
+-        visible = wine_nx_cursor_visible;
++        visible = wine_nx_cursor_shown();
+         pthread_mutex_unlock( &wine_nx_fb_mutex );
+         wine_nx_compositor_cursor( x, y, visible );
+     }
+@@ -979,10 +988,11 @@ void wine_nx_fb_present(void)
+         }
+         if (wine_nx_fb_pending_bits)
+         {
+-            if (wine_nx_cursor_visible)
++            int shown = wine_nx_cursor_shown();
++            if (shown)
+                 pointer_cursor_paint( &wine_nx_cursor, wine_nx_fb_pending_bits, wine_nx_fb_pending_stride, 1 );
+             framebufferEnd( &wine_nx_fb );
+-            if (wine_nx_cursor_visible)
++            if (shown)
+                 pointer_cursor_paint( &wine_nx_cursor, wine_nx_fb_pending_bits, wine_nx_fb_pending_stride, 0 );
+             wine_nx_fb_pending_bits = NULL;
+             wine_nx_fb_pending_stride = 0;
+@@ -997,17 +1007,18 @@ void wine_nx_fb_present(void)
+ 
+ static void wine_nx_cursor_move( int x, int y )
+ {
++    int shown;
+     pthread_mutex_lock( &wine_nx_fb_mutex );
++    shown = wine_nx_cursor_shown();
+     if (x != (int)wine_nx_cursor.x || y != (int)wine_nx_cursor.y)
+     {
+         pointer_cursor_place( &wine_nx_cursor, x, y );
+-        if (wine_nx_cursor_visible) wine_nx_cursor_moved = 1;
++        if (shown) wine_nx_cursor_moved = 1;
+     }
+     x = (int)wine_nx_cursor.x;
+     y = (int)wine_nx_cursor.y;
+-    int visible = wine_nx_cursor_visible;
+     pthread_mutex_unlock( &wine_nx_fb_mutex );
+-    wine_nx_compositor_cursor( x, y, visible );
++    wine_nx_compositor_cursor( x, y, shown );
+ }
+ 
+ /* The program showed or hid the mouse cursor. Programs that draw their own,
+@@ -1020,11 +1031,13 @@ void wine_nx_cursor_show( int visible )
+         wine_nx_cursor_visible = !!visible;
+         wine_nx_cursor_moved = 1;  /* present the change */
+     }
++    int shown = wine_nx_cursor_shown();
+     int x = (int)wine_nx_cursor.x, y = (int)wine_nx_cursor.y;
+     pthread_mutex_unlock( &wine_nx_fb_mutex );
+-    wine_nx_compositor_cursor( x, y, visible );
++    wine_nx_compositor_cursor( x, y, shown );
+ }
+ 
++
+ /* The floating keyboard (osk.c) draws its labels with the console's own font,
+  * which stays mapped for as long as the service is open. */
+ int wine_nx_osk_font( const void **data, size_t *size )
+@@ -1088,6 +1101,129 @@ extern void wine_nx_menu_poll( u64 held ) __attribute__((weak));
+ extern void carafeHidPoll( void ) __attribute__((weak));
+ 
+ 
++/* Gyro aiming: the Joy-Con's motion sensor moves the mouse pointer in keyboard
++ * and mouse mode or the right stick in controller mode. Left and right stick
++ * click together switch it on and off. Angular velocity is in turns per second. */
++#define GYRO_POINTER_SPEED 9000.0f  /* pixels per turn */
++#define GYRO_POINTER_SOFT  0.015f   /* below this, movement fades in */
++static HidSixAxisSensorHandle wine_nx_gyro[3];  /* full key, left and right Joy-Con */
++static HidSixAxisSensorHandle wine_nx_gyro_handheld;
++static pthread_once_t wine_nx_gyro_once = PTHREAD_ONCE_INIT;
++static int wine_nx_gyro_on = 1;
++
++static void gyro_pointer_init( void )
++{
++    hidGetSixAxisSensorHandles( &wine_nx_gyro[0], 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey );
++    hidGetSixAxisSensorHandles( &wine_nx_gyro[1], 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual );
++    hidGetSixAxisSensorHandles( &wine_nx_gyro_handheld, 1, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld );
++    hidStartSixAxisSensor( wine_nx_gyro[0] );
++    hidStartSixAxisSensor( wine_nx_gyro[1] );
++    hidStartSixAxisSensor( wine_nx_gyro[2] );
++    hidStartSixAxisSensor( wine_nx_gyro_handheld );
++}
++
++/* Buttons that can hold the gyro on, in the order of the gyro-button setting. */
++static const u64 gyro_buttons[] =
++{
++    HidNpadButton_ZL, HidNpadButton_ZR, HidNpadButton_L, HidNpadButton_R,
++    HidNpadButton_StickL, HidNpadButton_StickR,
++    HidNpadButton_A, HidNpadButton_B, HidNpadButton_X, HidNpadButton_Y,
++};
++
++/* Whether the gyro is active now: by the gyro mode (off, always, or only
++ * while the chosen button is held), and, when asked, only with detached Joy-Con. */
++static int gyro_pointer_active( const struct input_profile *profile, u32 style, u64 held )
++{
++    if (profile->gyro_mode == 0) return 0;
++    if (profile->gyro_detached && (style & HidNpadStyleTag_NpadHandheld)) return 0;
++    if (profile->gyro_mode == 2)
++        return !!(held & gyro_buttons[(unsigned int)profile->gyro_button % (sizeof(gyro_buttons) / sizeof(*gyro_buttons))]);
++    return __atomic_load_n( &wine_nx_gyro_on, __ATOMIC_RELAXED );
++}
++
++static int gyro_read( HidSixAxisSensorHandle h, float *vx, float *vy )
++{
++    HidSixAxisSensorState st[4];
++    size_t n = hidGetSixAxisSensorStates( h, st, 4 ), i;
++    float sx = 0, sy = 0;
++
++    if (!n) return 0;
++    for (i = 0; i < n; i++)
++    {
++        sx -= st[i].angular_velocity.z;
++        sy -= st[i].angular_velocity.x;
++    }
++    *vx = sx / (float)n;
++    *vy = sy / (float)n;
++    return 1;
++}
++
++/* Filtered, sensitivity-scaled angular velocity (turns/s, +X right, +Y down)
++ * for both mouse pointing and right-stick aiming. Returns 0 when inactive or still. */
++int wine_nx_gyro_velocity( const struct input_profile *profile, u32 style, u64 held, float *out_x, float *out_y )
++{
++    float vx = 0, vy = 0, mag, lx, ly, scale;
++
++    pthread_once( &wine_nx_gyro_once, gyro_pointer_init );
++    if (!gyro_pointer_active( profile, style, held )) return 0;
++    if (style & HidNpadStyleTag_NpadHandheld)
++    {
++        if (!gyro_read( wine_nx_gyro_handheld, &vx, &vy )) return 0;
++    }
++    else if (style & HidNpadStyleTag_NpadJoyDual)
++    {
++        /* gyro-joycon: 0 left, 1 right, 2 both (the average of the two) */
++        if (profile->gyro_joycon == 0) { if (!gyro_read( wine_nx_gyro[1], &vx, &vy )) return 0; }
++        else if (profile->gyro_joycon == 1) { if (!gyro_read( wine_nx_gyro[2], &vx, &vy )) return 0; }
++        else
++        {
++            if (!gyro_read( wine_nx_gyro[1], &lx, &ly ) || !gyro_read( wine_nx_gyro[2], &vx, &vy )) return 0;
++            vx = (vx + lx) / 2;
++            vy = (vy + ly) / 2;
++        }
++    }
++    else if (style & HidNpadStyleTag_NpadFullKey)
++    {
++        if (!gyro_read( wine_nx_gyro[0], &vx, &vy )) return 0;
++    }
++    else return 0;
++    mag = sqrtf( vx * vx + vy * vy );
++    if (mag < 0.003f) return 0;
++    if (mag < GYRO_POINTER_SOFT)
++    {
++        float ramp = (mag - 0.003f) / (GYRO_POINTER_SOFT - 0.003f);
++        vx *= ramp;
++        vy *= ramp;
++    }
++    scale = (float)profile->gyro_sensitivity / 100.0f;
++    vx *= scale;
++    vy *= scale;
++    if (vx == 0 && vy == 0) return 0;
++    *out_x = vx;
++    *out_y = vy;
++    return 1;
++}
++
++/* Pixels the gyro moves the cursor over elapsed_ns, or 0 0 when it is still. */
++static int gyro_pointer_step( struct pointer_cursor *c, const struct input_profile *profile, u32 style,
++                              u64 held, unsigned long long elapsed_ns )
++{
++    float vx, vy;
++    double dx, dy, dt;
++    int old_x = (int)c->x, old_y = (int)c->y;
++
++    if (!wine_nx_gyro_velocity( profile, style, held, &vx, &vy )) return 0;
++    if (elapsed_ns > POINTER_CURSOR_MAX_STEP_NS) elapsed_ns = POINTER_CURSOR_MAX_STEP_NS;
++    dt = (double)elapsed_ns / 1e9;
++    dx = vx * GYRO_POINTER_SPEED * dt;
++    dy = vy * GYRO_POINTER_SPEED * dt;
++    if (dx == 0 && dy == 0) return 0;
++    c->motion_x += dx;
++    c->motion_y += dy;
++    pointer_cursor_place( c, c->x + dx, c->y + dy );
++    return (int)c->x != old_x || (int)c->y != old_y;
++}
++
+ int wine_nx_pointer_poll( int *x, int *y, unsigned int *buttons )
+ {
+     HidTouchScreenState touch = {0};
+@@ -1106,6 +1242,7 @@ int wine_nx_pointer_poll( int *x, int *y, unsigned int *buttons )
+         hidInitializeTouchScreen();
+         padConfigureInput( 1, HidNpadStyleSet_NpadStandard );
+         padInitializeDefault( &wine_nx_pad );
++        pthread_once( &wine_nx_gyro_once, gyro_pointer_init );
+         wine_nx_pointer_tick = armGetSystemTick();
+         wine_nx_pointer_ready = 1;
+     }
+@@ -1178,6 +1315,17 @@ int wine_nx_pointer_poll( int *x, int *y, unsigned int *buttons )
+         runtime_wheel[1] = max( -7680, min( 7680, runtime_wheel[1] + horizontal * 120 ) );
+         wheel_next = now + armNsToTicks( 100000000 );
+     }
++    {
++        /* Left and right stick click together toggle the gyro pointer. */
++        static int gyro_chord;
++        const u64 gchord = HidNpadButton_StickL | HidNpadButton_StickR;
++
++        if ((held & gchord) == gchord && !gyro_chord)
++            __atomic_store_n( &wine_nx_gyro_on, !__atomic_load_n( &wine_nx_gyro_on, __ATOMIC_RELAXED ), __ATOMIC_RELAXED );
++        gyro_chord = (held & gchord) == gchord;
++    }
++    if (emulate && !on_keyboard)
++        moved |= gyro_pointer_step( &wine_nx_pointer, profile, padGetStyleSet( &wine_nx_pad ), held, elapsed );
+     last_wheels = output.wheels;
+     *x = wine_nx_pointer.x;
+     *y = wine_nx_pointer.y;

@@ -1,0 +1,32 @@
+Carafe: load gyro pointer and pointer-visibility settings from the input profile.
+Sets defaults and parses gyro-mode, gyro-button, gyro-detached, gyro-joycon, gyro-sensitivity,
+and pointer-visible from keys.txt.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/horizon-wine/source/input_profile.c
++++ b/horizon-wine/source/input_profile.c
+@@ -63,6 +63,11 @@ void input_profile_defaults( struct input_profile *p, int keyboard_auto )
+     p->mode = INPUT_CONTROLLER;
+     p->deadzone[0] = p->deadzone[1] = 5;
+     p->keyboard_auto = !!keyboard_auto;
++    p->gyro_mode = 0;     /* off */
++    p->gyro_button = 0;   /* ZL, for hold to activate */
++    p->gyro_joycon = 2;   /* both Joy-Con */
++    p->pointer_visible = 0; /* as the game wants */
++    p->gyro_sensitivity = 100;
+     for (unsigned int i = 0; i < INPUT_SOURCE_COUNT; i++)
+     {
+         if (i < INPUT_PAD_TARGET_COUNT) p->pad[i] = (struct input_binding){ { i + 1 }, 1 };
+@@ -141,6 +146,12 @@ void input_profile_apply( struct input_profile *p, const struct launcher_kv *kv
+     p->deadzone[0] = setting( kv, "left-deadzone", p->deadzone[0], 0, 25 );
+     p->deadzone[1] = setting( kv, "right-deadzone", p->deadzone[1], 0, 25 );
+     p->keyboard_auto = setting( kv, "keyboard-auto", p->keyboard_auto, 0, 1 );
++    p->gyro_mode = setting( kv, "gyro-mode", p->gyro_mode, 0, 2 );
++    p->gyro_button = setting( kv, "gyro-button", p->gyro_button, 0, 9 );
++    p->gyro_detached = setting( kv, "gyro-detached", p->gyro_detached, 0, 1 );
++    p->gyro_joycon = setting( kv, "gyro-joycon", p->gyro_joycon, 0, 2 );
++    p->pointer_visible = setting( kv, "pointer-visible", p->pointer_visible, 0, 2 );
++    p->gyro_sensitivity = setting( kv, "gyro-sensitivity", p->gyro_sensitivity, 10, 500 );
+ }
+ 
+ int input_profile_global( const char *root, int keyboard_auto, struct input_profile *profile,

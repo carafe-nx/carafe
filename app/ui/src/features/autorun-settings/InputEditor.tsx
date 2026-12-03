@@ -1,22 +1,32 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { AutorunSettings } from "@/shared/api/bindings/AutorunSettings";
+import type { Catalog } from "@/shared/api/bindings/Catalog";
 import type { InputMode } from "@/shared/api/bindings/InputMode";
 import type { InputSettings } from "@/shared/api/bindings/InputSettings";
 import { Field } from "@/shared/ui/Field";
 import { Segmented } from "@/shared/ui/Segmented";
 import { Toggle } from "@/shared/ui/Toggle";
 import { BindingRow } from "./BindingRow";
+import { CatalogField } from "./CatalogField";
 import { ControllerMap } from "./ControllerMap";
+import { findSetting } from "./catalogValues";
 import styles from "./editors.module.css";
 
 type View = "map" | "list";
 
+const GYRO_SETTINGS = ["gyro-mode", "gyro-button", "gyro-detached", "gyro-joycon", "gyro-sensitivity", "pointer-visible"];
+
 type InputEditorProps = {
   value: InputSettings;
   onChange: (next: InputSettings) => void;
+  /** The catalog and all settings, for the gyro rows that live in the catalog. */
+  catalog?: Catalog;
+  settings?: AutorunSettings;
+  onSettingsChange?: (next: AutorunSettings) => void;
 };
 
-export function InputEditor({ value, onChange }: InputEditorProps) {
+export function InputEditor({ value, onChange, catalog, settings, onSettingsChange }: InputEditorProps) {
   const { t } = useTranslation();
   const [capturing, setCapturing] = useState<string | null>(null);
   const [view, setView] = useState<View>("map");
@@ -73,6 +83,16 @@ export function InputEditor({ value, onChange }: InputEditorProps) {
         checked={value.keyboardAuto}
         onChange={(keyboardAuto) => onChange({ ...value, keyboardAuto })}
       />
+      {catalog && settings && onSettingsChange ? (
+        <div className={styles.grid2}>
+          {GYRO_SETTINGS.map((id) => {
+            const setting = findSetting(catalog, id);
+            return setting ? (
+              <CatalogField key={id} catalog={catalog} setting={setting} value={settings} onChange={onSettingsChange} />
+            ) : null;
+          })}
+        </div>
+      ) : null}
       <div className={styles.viewHead}>
         <Segmented<View>
           label={t("controls.view")}
