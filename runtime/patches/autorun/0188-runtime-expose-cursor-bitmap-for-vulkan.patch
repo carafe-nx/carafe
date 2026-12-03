@@ -1,0 +1,36 @@
+Carafe: expose the cursor position and ARGB arrow bitmap for Vulkan swapchains.
+Vulkan swapchains have no framebuffer for the runtime to paint the mouse arrow into, so
+wine_nx_cursor_frame hands win32u's present hook the arrow coordinates and pixels.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/horizon-wine/source/runtime.c
++++ b/horizon-wine/source/runtime.c
+@@ -1025,6 +1025,28 @@ void wine_nx_cursor_show( int visible )
+     wine_nx_compositor_cursor( x, y, visible );
+ }
+ 
++/* The arrow for a Vulkan swapchain, which has no framebuffer to paint it into:
++ * where it is on the 1280x720 screen and its POINTER_CURSOR_W x POINTER_CURSOR_H
++ * pixels as ARGB, 0 where it is clear. Returns 0 while the arrow is hidden. */
++int wine_nx_cursor_frame( int *x, int *y, uint32_t *argb )
++{
++    int i, j, visible;
++
++    pthread_mutex_lock( &wine_nx_fb_mutex );
++    *x = (int)wine_nx_cursor.x;
++    *y = (int)wine_nx_cursor.y;
++    visible = wine_nx_cursor_visible;
++    pthread_mutex_unlock( &wine_nx_fb_mutex );
++    if (!visible) return 0;
++    for (j = 0; j < POINTER_CURSOR_H; j++)
++        for (i = 0; i < POINTER_CURSOR_W; i++)
++        {
++            char shape = pointer_cursor_shape[j][i];
++            argb[j * POINTER_CURSOR_W + i] = shape == '.' ? 0 : shape == 'W' ? 0xffffffffu : 0xff000000u;
++        }
++    return 1;
++}
++
+ /* The floating keyboard (osk.c) draws its labels with the console's own font,
+  * which stays mapped for as long as the service is open. */
+ int wine_nx_osk_font( const void **data, size_t *size )
