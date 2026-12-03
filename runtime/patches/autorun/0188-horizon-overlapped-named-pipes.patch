@@ -1,0 +1,345 @@
+Carafe: queue overlapped byte-mode named pipe I/O and listen operations in the Horizon server.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/dlls/ntdll/unix/horizon.c
++++ b/dlls/ntdll/unix/horizon.c
+@@ -448,6 +448,7 @@
+ {
+     struct horizon_pipe *pipe;
+     int write_end;
++    int overlapped;
+ };
+
+ static void horizon_server_pool_start_worker( void );
+@@ -515,6 +516,7 @@
+ #define HORIZON_REQ_SET_FD_NAME_INFO 274
+ #define HORIZON_REQ_SET_FD_EOF_INFO 275
+ #define HORIZON_REQ_SET_ASYNC_DIRECT_RESULT 135
++#define HORIZON_REQ_REGISTER_ASYNC 132
+ #define HORIZON_REQ_CANCEL_ASYNC 133
+ #define HORIZON_REQ_GET_ASYNC_RESULT 134
+ #define HORIZON_REQ_READ 136
+@@ -681,6 +683,8 @@
+ #define HORIZON_STATUS_PIPE_DISCONNECTED 0xc00000b0u
+ #define HORIZON_STATUS_INVALID_PIPE_STATE 0xc00000adu
+ #define HORIZON_STATUS_PIPE_BROKEN 0xc000014bu
++#define HORIZON_STATUS_PIPE_CONNECTED 0xc00000b2u
++#define HORIZON_FSCTL_PIPE_LISTEN 0x00110008u
+ #define HORIZON_FSCTL_PIPE_PEEK 0x0011400cu
+ #define HORIZON_STATUS_NOT_IMPLEMENTED 0xc0000002u
+ #define HORIZON_STATUS_INVALID_HANDLE 0xc0000008u
+@@ -1645,6 +1649,7 @@
+ #define HORIZON_APC_USER      1
+ #define HORIZON_APC_ASYNC_IO  2
+ #define HORIZON_ASYNC_DEVICE_READ 3
++#define HORIZON_ASYNC_PIPE_LISTEN 4
+ #define HORIZON_DEVICE_OUT_MAX 0x10000
+ #define HORIZON_METHOD_BUFFERED 0
+
+@@ -1673,7 +1678,7 @@
+                                          unsigned long long total );
+ static unsigned long long horizon_async_now(void);
+ static void horizon_report_async( const char *what, const struct horizon_async *async, unsigned int status );
+-static void horizon_sock_poller_start(void);
++static int horizon_sock_poller_start(void);
+ /* The client's cached copy of a socket's fd, which accepting into the socket
+  * replaces (server.c). */
+ extern void horizon_client_forget_fd( unsigned int handle );
+@@ -4377,15 +4382,20 @@
+     if (*total - heap_free < *used) *used = *total - heap_free;
+ }
+
+-/* The pipe behind a descriptor from horizon_pipe, or NULL. */
+-static struct horizon_pipe *horizon_pipe_from_fd( int fd )
++static struct horizon_pipe_file *horizon_pipe_file_from_fd( int fd )
+ {
+-    struct horizon_pipe_file *file;
+     __handle *handle;
+
+     if (fd < 0 || horizon_pipe_device == -1 || !(handle = __get_handle( fd ))) return NULL;
+     if (handle->device != (unsigned int)horizon_pipe_device || !handle->fileStruct) return NULL;
+-    file = *(struct horizon_pipe_file **)handle->fileStruct;
++    return *(struct horizon_pipe_file **)handle->fileStruct;
++}
++
++/* The pipe behind a descriptor from horizon_pipe, or NULL. */
++static struct horizon_pipe *horizon_pipe_from_fd( int fd )
++{
++    struct horizon_pipe_file *file = horizon_pipe_file_from_fd( fd );
++
+     return file ? file->pipe : NULL;
+ }
+
+@@ -4706,6 +4716,13 @@
+
+         while (pipe->read_open && pipe->used == HORIZON_PIPE_BUFFER_SIZE)
+         {
++            if (file->overlapped)
++            {
++                if (total) goto done;
++                pthread_mutex_unlock( &pipe->mutex );
++                horizon_set_reent_errno( r, EAGAIN );
++                return -1;
++            }
+             /* The reader has to make room first. */
+             if (pipe->read_waiters) pthread_cond_signal( &pipe->can_read );
+             pipe->write_waiters++;
+@@ -4729,6 +4746,7 @@
+         pipe->used += chunk;
+         total += chunk;
+     }
++done:
+     wake = pipe->read_waiters;
+     need_worker = pipe->on_data ? pipe->on_data( pipe->on_data_context ) : 0;
+     pthread_mutex_unlock( &pipe->mutex );
+@@ -4762,6 +4780,13 @@
+
+         while (pipe->write_open && !pipe->used)
+         {
++            if (file->overlapped)
++            {
++                if (total) break;
++                pthread_mutex_unlock( &pipe->mutex );
++                horizon_set_reent_errno( r, EAGAIN );
++                return -1;
++            }
+             /* A writer waiting for room can go on with what this took. */
+             if (total && pipe->write_waiters) pthread_cond_signal( &pipe->can_write );
+             pipe->read_waiters++;
+@@ -4769,11 +4794,7 @@
+             pipe->read_waiters--;
+         }
+
+-        if (!pipe->used)
+-        {
+-            pthread_mutex_unlock( &pipe->mutex );
+-            return total;
+-        }
++        if (!pipe->used) break;
+
+         chunk = min( len - total, pipe->used );
+         chunk = min( chunk, HORIZON_PIPE_BUFFER_SIZE - pipe->head );
+@@ -4785,6 +4806,11 @@
+     wake = pipe->write_waiters;
+     pthread_mutex_unlock( &pipe->mutex );
+     if (wake) pthread_cond_signal( &pipe->can_write );
++    if (!total && file->overlapped)
++    {
++        horizon_set_reent_errno( r, EPIPE );
++        return -1;
++    }
+     return total;
+ }
+
+@@ -5361,7 +5387,8 @@
+
+     horizon_server_unlink_handle_locked( entry );
+     if (object) horizon_sync_notify_object_locked( object, 0 );
+-    if (object && object->type == HORIZON_SERVER_OBJECT_SOCK && horizon_asyncs.head &&
++    if (object && (object->type == HORIZON_SERVER_OBJECT_SOCK || object->type == HORIZON_SERVER_OBJECT_NAMED_PIPE) &&
++        horizon_asyncs.head &&
+         horizon_async_cancel_for_pid( &horizon_asyncs, entry->owner_pid, handle, 0, 0, horizon_async_now(), 1 ))
+         horizon_sync_notify_async_locked();
+     if (object && object->type == HORIZON_SERVER_OBJECT_COMPLETION &&
+@@ -14580,6 +14607,41 @@
+             horizon_sync_notify_locked( waiter );
+ }
+
++static int horizon_pipe_poll_asyncs_locked(void)
++{
++    struct horizon_async *async;
++    int changed = 0;
++
++    for (async = horizon_asyncs.head; async; async = async->next)
++    {
++        struct horizon_server_handle_entry *entry;
++        struct horizon_pipe *pipe;
++        int ready;
++
++        if (async->state != HORIZON_ASYNC_QUEUED) continue;
++        entry = horizon_server_find_handle_for_pid_locked( async->owner_pid, async->sock );
++        if (!entry || entry->object->type != HORIZON_SERVER_OBJECT_NAMED_PIPE) continue;
++        if (async->kind == HORIZON_ASYNC_PIPE_LISTEN)
++            ready = entry->object->file_peer_fd == -1;
++        else
++        {
++            if (horizon_async_next_queued_for_pid( &horizon_asyncs, async->owner_pid,
++                                                  async->sock, async->direction ) != async)
++                continue;
++            if (!(pipe = horizon_pipe_from_fd( entry->object->file_fd ))) continue;
++            pthread_mutex_lock( &pipe->mutex );
++            if (async->direction == HORIZON_ASYNC_READ) ready = pipe->used || !pipe->write_open;
++            else ready = pipe->used < HORIZON_PIPE_BUFFER_SIZE || !pipe->read_open;
++            pthread_mutex_unlock( &pipe->mutex );
++        }
++        if (!ready) continue;
++        horizon_async_ready( &horizon_asyncs, async, async->kind == HORIZON_ASYNC_PIPE_LISTEN ?
++                             HORIZON_STATUS_SUCCESS : HORIZON_STATUS_ALERTED, horizon_async_now() );
++        changed = 1;
++    }
++    return changed;
++}
++
+ static void *horizon_sock_poller_thread( void *param )
+ {
+     int busy = 1, since_scan = 0;
+@@ -14602,7 +14664,11 @@
+         usleep( tick );
+         since_scan += tick;
+         pthread_mutex_lock( &horizon_server_objects_mutex );
+-        if (horizon_asyncs.head) changed = horizon_sock_poll_all_asyncs_locked();
++        if (horizon_asyncs.head)
++        {
++            changed = horizon_sock_poll_all_asyncs_locked();
++            changed |= horizon_pipe_poll_asyncs_locked();
++        }
+         for (entry = since_scan >= 50000 ? horizon_server_handles : NULL; entry; entry = entry->next)
+         {
+             struct horizon_server_object *o = entry->object;
+@@ -14708,14 +14774,21 @@
+     return NULL;
+ }
+
+-static void horizon_sock_poller_start(void)
++static int horizon_sock_poller_start(void)
+ {
+-    if (horizon_sock_poller_running) return;
+-    if (!pthread_create( &horizon_sock_poller_thread_id, NULL, horizon_sock_poller_thread, NULL ))
++    static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
++    int running;
++
++    pthread_mutex_lock( &mutex );
++    if (!horizon_sock_poller_running &&
++        !pthread_create( &horizon_sock_poller_thread_id, NULL, horizon_sock_poller_thread, NULL ))
+     {
+         pthread_detach( horizon_sock_poller_thread_id );
+         horizon_sock_poller_running = 1;
+     }
++    running = horizon_sock_poller_running;
++    pthread_mutex_unlock( &mutex );
++    return running;
+ }
+
+ static unsigned int horizon_server_get_sock_fd( unsigned int handle, int *fd, int *nonblocking )
+@@ -14837,8 +14910,6 @@
+                            HORIZON_NAMED_PIPE_MESSAGE_STREAM_READ |
+                            HORIZON_NAMED_PIPE_NONBLOCKING_MODE)))
+         reply.header.error = HORIZON_STATUS_NOT_SUPPORTED;
+-    if (!reply.header.error && !(request->options & (0x10u | 0x20u)))
+-        reply.header.error = HORIZON_STATUS_NOT_SUPPORTED;
+     if (!reply.header.error && request->sharing == FILE_SHARE_WRITE && !(access & FILE_READ_DATA))
+         reply.header.error = HORIZON_STATUS_ACCESS_DENIED;
+     if (!reply.header.error && request->sharing == FILE_SHARE_READ && !(access & FILE_WRITE_DATA))
+@@ -14880,6 +14951,8 @@
+             entry->object->file_options = request->options;
+             entry->object->file_sharing = request->sharing;
+             entry->object->pipe_flags = request->flags | HORIZON_NAMED_PIPE_SERVER_END;
++            horizon_pipe_file_from_fd( entry->object->file_fd )->overlapped =
++                !(request->options & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT));
+             reply.handle = entry->handle;
+             reply.created = 1;
+         }
+@@ -15093,6 +15166,9 @@
+                 entry->object->file_options = request->options;
+                 entry->object->file_sharing = pipe->file_sharing;
+                 entry->object->pipe_flags = pipe->pipe_flags & ~HORIZON_NAMED_PIPE_SERVER_END;
++                entry->inherit = !!(request->attributes & OBJ_INHERIT);
++                horizon_pipe_file_from_fd( entry->object->file_fd )->overlapped =
++                    !(request->options & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT));
+                 reply.handle = entry->handle;
+             }
+         }
+@@ -16031,6 +16107,34 @@
+         break;
+     }
+
++    case HORIZON_FSCTL_PIPE_LISTEN:
++    {
++        struct horizon_server_object *pipe;
++        struct horizon_async *async;
++
++        pthread_mutex_lock( &horizon_server_objects_mutex );
++        status = horizon_server_find_typed_object_locked( handle, HORIZON_SERVER_OBJECT_NAMED_PIPE, &pipe );
++        if (!status)
++        {
++            if (!(pipe->pipe_flags & HORIZON_NAMED_PIPE_SERVER_END)) status = HORIZON_STATUS_INVALID_PARAMETER;
++            else if (pipe->file_peer_fd == -1) status = HORIZON_STATUS_PIPE_CONNECTED;
++            else if (pipe->file_options & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT))
++                status = HORIZON_STATUS_NOT_SUPPORTED;
++            else if (!horizon_sock_poller_start() ||
++                     !(async = horizon_server_async_create_locked( connection, &request->async,
++                                                                   HORIZON_ASYNC_READ, HORIZON_ASYNC_PIPE_LISTEN )))
++                status = HORIZON_STATUS_NO_MEMORY;
++            else
++            {
++                async->state = HORIZON_ASYNC_QUEUED;
++                async->pending = 1;
++                status = HORIZON_STATUS_PENDING;
++            }
++        }
++        pthread_mutex_unlock( &horizon_server_objects_mutex );
++        break;
++    }
++
+     case HORIZON_FSCTL_PIPE_PEEK:
+     {
+         struct horizon_server_handle_entry *entry;
+@@ -16156,6 +16260,48 @@
+     return horizon_server_write_reply( connection->reply_fd, &reply, sizeof(reply), NULL, 0 );
+ }
+
++struct horizon_register_async_request
++{
++    struct horizon_server_request_header header;
++    int type;
++    struct horizon_async_data async;
++    int count;
++    char __pad_60[4];
++};
++
++C_ASSERT( offsetof(struct horizon_register_async_request, async) == 16 );
++C_ASSERT( sizeof(struct horizon_register_async_request) == 64 );
++
++static int horizon_server_handle_register_async( struct horizon_server_connection *connection,
++                                                 const unsigned char *message )
++{
++    const struct horizon_register_async_request *request = (const void *)message;
++    struct horizon_server_object *pipe;
++    struct horizon_async *async;
++    unsigned int status;
++
++    pthread_mutex_lock( &horizon_server_objects_mutex );
++    status = horizon_server_find_typed_object_locked( request->async.handle, HORIZON_SERVER_OBJECT_NAMED_PIPE, &pipe );
++    if (!status && request->type != 1 && request->type != 2) status = HORIZON_STATUS_NOT_SUPPORTED;
++    if (!status && !(pipe->file_access & (request->type == 1 ? FILE_READ_DATA : FILE_WRITE_DATA)))
++        status = HORIZON_STATUS_ACCESS_DENIED;
++    if (!status)
++    {
++        if (!horizon_sock_poller_start() ||
++            !(async = horizon_server_async_create_locked( connection, &request->async,
++                request->type == 1 ? HORIZON_ASYNC_READ : HORIZON_ASYNC_WRITE, HORIZON_ASYNC_IO )))
++            status = HORIZON_STATUS_NO_MEMORY;
++        else
++        {
++            async->state = HORIZON_ASYNC_QUEUED;
++            async->pending = 1;
++            status = HORIZON_STATUS_PENDING;
++        }
++    }
++    pthread_mutex_unlock( &horizon_server_objects_mutex );
++    return horizon_server_write_status( connection->reply_fd, status );
++}
++
+ static int horizon_server_handle_set_async_direct_result( struct horizon_server_connection *connection,
+                                                           const unsigned char *message )
+ {
+@@ -18560,6 +18706,9 @@
+         case HORIZON_REQ_GET_ASYNC_RESULT:
+             status = horizon_server_handle_get_async_result( connection, message );
+             break;
++        case HORIZON_REQ_REGISTER_ASYNC:
++            status = horizon_server_handle_register_async( connection, message );
++            break;
+         case HORIZON_REQ_CANCEL_ASYNC:
+             status = horizon_server_handle_cancel_async( connection, message );
+             break;
