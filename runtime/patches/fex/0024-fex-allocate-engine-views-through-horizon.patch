@@ -1,0 +1,28 @@
+Carafe: request virtual memory for the shared WoW64 engine from Horizon.
+MIT, as the file it changes.
+
+--- a/Source/Windows/Common/Horizon.cpp
++++ b/Source/Windows/Common/Horizon.cpp
+@@ -4,6 +4,7 @@
+ #include "FEXUnixLib.h"
+ #include "unixlib.h"
+ #include "jit_registry.h"
++#include "cache_policy.h"
+ #include <mutex>
+ #include <libloaderapi.h>
+
+@@ -32,6 +33,14 @@
+   return Call(WINE_NX_FEX_PROTECT_CODE, &Args) == 0;
+ }
+
++void* HorizonAllocateEngineView(void* Base, size_t Size, bool Commit) {
++  struct { uint64_t Address, Size, Commit, Wide; } Args {
++    reinterpret_cast<uintptr_t>(Base), Size, Commit, WineNX::FEX::WideHost()};
++  constexpr unsigned AllocateEngineView = 16;
++  if (Call(AllocateEngineView, &Args)) return nullptr;
++  return reinterpret_cast<void*>(Args.Address);
++}
++
+ void* HorizonAllocateJit(size_t Size) {
+   std::scoped_lock Lock(MappingLock);
+   auto* Entry = Mappings.FindFree();

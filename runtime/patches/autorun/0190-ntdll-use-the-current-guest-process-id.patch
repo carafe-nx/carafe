@@ -1,0 +1,16 @@
+Carafe: report the current guest process ID to Unix-side Wine code.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/dlls/ntdll/unix/env.c
++++ b/dlls/ntdll/unix/env.c
+@@ -2549,6 +2549,11 @@
+  */
+ HANDLE WINAPI PsGetCurrentProcessId(void)
+ {
++#ifdef __SWITCH__
++    TEB *teb = get_thread_data()->teb;
++
++    if (teb && teb->ClientId.UniqueProcess) return teb->ClientId.UniqueProcess;
++#endif
+     return ULongToHandle( pid );
+ }

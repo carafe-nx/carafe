@@ -1,0 +1,26 @@
+Carafe: resolve the private entry point for shared WoW64 process initialization.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -4454,7 +4454,7 @@
+ }
+
+ /* Load only native modules here. The x86 ntdll loader owns guest imports/TLS. */
+-NTSTATUS wine_nx_loader_prepare_wow64( HMODULE *native_ntdll, void **initialize, BOOL fex )
++NTSTATUS wine_nx_loader_prepare_wow64( HMODULE *native_ntdll, void **initialize, void **initialize_process, BOOL fex )
+ {
+     const WCHAR *names[] = { L"ntdll.dll", L"wow64.dll", L"wow64win.dll",
+                             fex ? L"libwow64fex.dll" : L"winebox64.dll" };
+@@ -4481,6 +4481,11 @@
+         *native_ntdll = loaded[0]->ldr.DllBase;
+         *initialize = RtlFindExportedRoutineByName( loaded[1]->ldr.DllBase, "Wow64LdrpInitialize" );
+         if (!*initialize) status = STATUS_PROCEDURE_NOT_FOUND;
++        if (initialize_process)
++        {
++            *initialize_process = RtlFindExportedRoutineByName( loaded[1]->ldr.DllBase, "__wine_switch_init_wow64_process" );
++            if (!*initialize_process) status = STATUS_PROCEDURE_NOT_FOUND;
++        }
+         {
+             void **prepare = RtlFindExportedRoutineByName( loaded[0]->ldr.DllBase, "pWow64PrepareForException" );
+             void *prepare_fn = RtlFindExportedRoutineByName( loaded[1]->ldr.DllBase, "Wow64PrepareForException" );

@@ -1,0 +1,261 @@
+Carafe: keep window station and desktop handles in their owning guest process and thread.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/dlls/ntdll/unix/horizon.c
++++ b/dlls/ntdll/unix/horizon.c
+@@ -3355,6 +3355,8 @@
+         unsigned int exit_code;
+         unsigned int guest_ctx_id;
+         unsigned int live_threads;
++        unsigned int winstation;
++        unsigned int desktop;
+         unsigned short machine;
+         int is_child;
+         int armed;
+@@ -3422,6 +3424,7 @@
+     int mapping_is_session;
+     struct horizon_pe_image_info mapping_image;
+     unsigned int user_flags;
++    unsigned int thread_desktop;
+     unsigned int desktop_winstation;
+     unsigned int desktop_top_window;
+     unsigned int desktop_msg_window;
+@@ -8093,6 +8096,40 @@
+     return NULL;
+ }
+
++static unsigned int *horizon_process_winstation_slot_locked( unsigned int pid )
++{
++    struct horizon_server_object *proc;
++
++    if (pid == horizon_server_root_pid) return &horizon_process_winstation;
++    proc = horizon_guest_process_find_locked( pid );
++    return proc ? &proc->process.winstation : NULL;
++}
++
++static unsigned int *horizon_process_desktop_slot_locked( unsigned int pid )
++{
++    struct horizon_server_object *proc;
++
++    if (pid == horizon_server_root_pid) return &horizon_thread_desktop;
++    proc = horizon_guest_process_find_locked( pid );
++    return proc ? &proc->process.desktop : NULL;
++}
++
++static unsigned int horizon_winstation_locked( unsigned int pid )
++{
++    unsigned int *slot = horizon_process_winstation_slot_locked( pid );
++    return slot ? *slot : 0;
++}
++
++static unsigned int horizon_desktop_locked( const struct horizon_server_connection *connection )
++{
++    unsigned int *slot;
++
++    if (connection && connection->thread && connection->thread->thread_desktop)
++        return connection->thread->thread_desktop;
++    slot = horizon_process_desktop_slot_locked( horizon_server_current_pid() );
++    return slot ? *slot : 0;
++}
++
+ unsigned int horizon_guest_process_create( unsigned int parent_pid, unsigned int guest_ctx_id,
+                                            unsigned short machine, unsigned long long peb_addr,
+                                            unsigned int access, unsigned int *handle_out,
+@@ -8179,12 +8216,36 @@
+ {
+     unsigned int status = HORIZON_STATUS_SUCCESS;
+     unsigned int i;
++    struct horizon_server_object *child;
++    unsigned int *desktop, station;
+
+     if (!child_pid || child_pid == horizon_server_root_pid) return HORIZON_STATUS_INVALID_PARAMETER;
+-    if (!(process_flags & 0x00000004u)) return HORIZON_STATUS_SUCCESS;
+
+     pthread_mutex_lock( &horizon_server_objects_mutex );
+     if (!parent_pid) parent_pid = horizon_server_root_pid;
++    child = horizon_guest_process_find_locked( child_pid );
++    if (!child)
++    {
++        pthread_mutex_unlock( &horizon_server_objects_mutex );
++        return HORIZON_STATUS_INVALID_PARAMETER;
++    }
++    station = horizon_winstation_locked( parent_pid );
++    desktop = horizon_process_desktop_slot_locked( parent_pid );
++    if (station && horizon_server_find_handle_for_pid_locked( parent_pid, station ))
++    {
++        status = horizon_guest_process_inherit_one_locked( parent_pid, child_pid, station, 1 );
++        if (!status) child->process.winstation = station;
++    }
++    if (!status && desktop && *desktop && horizon_server_find_handle_for_pid_locked( parent_pid, *desktop ))
++    {
++        status = horizon_guest_process_inherit_one_locked( parent_pid, child_pid, *desktop, 1 );
++        if (!status) child->process.desktop = *desktop;
++    }
++    if (status || !(process_flags & 0x00000004u))
++    {
++        pthread_mutex_unlock( &horizon_server_objects_mutex );
++        return status;
++    }
+     if (handles && handle_count)
+     {
+         for (i = 0; i < handle_count; i++)
+@@ -8622,7 +8683,7 @@
+
+     memset( &reply, 0, sizeof(reply) );
+     pthread_mutex_lock( &horizon_server_objects_mutex );
+-    reply.handle = horizon_process_winstation;
++    reply.handle = horizon_winstation_locked( connection->pid );
+     pthread_mutex_unlock( &horizon_server_objects_mutex );
+     return horizon_server_write_reply( connection->reply_fd, &reply, sizeof(reply), NULL, 0 );
+ }
+@@ -8632,11 +8693,13 @@
+ {
+     const struct horizon_set_process_winstation_request *request = (const void *)message;
+     unsigned int status = HORIZON_STATUS_SUCCESS;
++    unsigned int *slot;
+
+     pthread_mutex_lock( &horizon_server_objects_mutex );
+-    if (!horizon_server_find_handle_object_locked( request->handle, HORIZON_SERVER_OBJECT_WINSTATION ))
++    slot = horizon_process_winstation_slot_locked( connection->pid );
++    if (!slot || !horizon_server_find_handle_object_locked( request->handle, HORIZON_SERVER_OBJECT_WINSTATION ))
+         status = HORIZON_STATUS_INVALID_HANDLE;
+-    else horizon_process_winstation = request->handle;
++    else *slot = request->handle;
+     pthread_mutex_unlock( &horizon_server_objects_mutex );
+     return horizon_server_write_status( connection->reply_fd, status );
+ }
+@@ -8700,7 +8763,7 @@
+         memcpy( horizon_monitors, data, count * sizeof(struct horizon_monitor_info) );
+         horizon_monitor_count = count;
+     }
+-    if (!(winstation = horizon_server_find_handle_object_locked( horizon_process_winstation,
++    if (!(winstation = horizon_server_find_handle_object_locked( horizon_winstation_locked( connection->pid ),
+                                                                  HORIZON_SERVER_OBJECT_WINSTATION )))
+         reply.header.error = HORIZON_STATUS_INVALID_HANDLE;
+     else
+@@ -8729,7 +8792,7 @@
+     unsigned int status;
+
+     *handle = 0;
+-    if (!horizon_process_winstation) return HORIZON_STATUS_INVALID_HANDLE;
++    if (!name->rootdir) return HORIZON_STATUS_INVALID_HANDLE;
+     if (!name->name_len) return HORIZON_STATUS_INVALID_HANDLE;
+
+     status = horizon_server_create_named_object_handle_locked( HORIZON_SERVER_OBJECT_DESKTOP, name, &entry );
+@@ -8747,7 +8810,7 @@
+         return status;
+
+     entry->object->desktop_locator = locator;
+-    entry->object->desktop_winstation = horizon_process_winstation;
++    entry->object->desktop_winstation = name->rootdir;
+     entry->object->user_flags = flags;
+     if (!horizon_input_desktop) horizon_input_desktop = entry->handle;
+     return HORIZON_STATUS_SUCCESS;
+@@ -8767,8 +8830,15 @@
+     pthread_mutex_lock( &horizon_server_objects_mutex );
+     if (!reply.header.error)
+     {
+-        name.rootdir = horizon_process_winstation;
+-        reply.header.error = horizon_server_create_desktop_locked( &name, request->flags, &reply.handle );
++        struct horizon_server_object *winstation = horizon_server_find_handle_object_locked(
++            name.rootdir ? name.rootdir : horizon_winstation_locked( connection->pid ), HORIZON_SERVER_OBJECT_WINSTATION );
++
++        if (!winstation) reply.header.error = HORIZON_STATUS_INVALID_HANDLE;
++        else
++        {
++            name.rootdir = winstation->id;
++            reply.header.error = horizon_server_create_desktop_locked( &name, request->flags, &reply.handle );
++        }
+     }
+     pthread_mutex_unlock( &horizon_server_objects_mutex );
+     return horizon_server_write_reply( connection->reply_fd, &reply, sizeof(reply), NULL, 0 );
+@@ -8781,14 +8851,19 @@
+     const struct horizon_open_desktop_request *request = (const void *)message;
+     struct horizon_winstation_handle_reply reply;
+     struct horizon_object_name name;
++    struct horizon_server_object *winstation;
+
+     memset( &reply, 0, sizeof(reply) );
+     memset( &name, 0, sizeof(name) );
+-    name.rootdir = request->winsta ? request->winsta : horizon_process_winstation;
++    pthread_mutex_lock( &horizon_server_objects_mutex );
++    winstation = horizon_server_find_handle_object_locked(
++        request->winsta ? request->winsta : horizon_winstation_locked( connection->pid ), HORIZON_SERVER_OBJECT_WINSTATION );
++    name.rootdir = winstation ? winstation->id : 0;
++    pthread_mutex_unlock( &horizon_server_objects_mutex );
+     name.name = data;
+     name.name_len = data_size;
+-    reply.header.error = horizon_server_open_named_object_handle( HORIZON_SERVER_OBJECT_DESKTOP,
+-                                                                  &name, &reply.handle );
++    reply.header.error = name.rootdir ? horizon_server_open_named_object_handle( HORIZON_SERVER_OBJECT_DESKTOP,
++                                                                  &name, &reply.handle ) : HORIZON_STATUS_INVALID_HANDLE;
+     return horizon_server_write_reply( connection->reply_fd, &reply, sizeof(reply), NULL, 0 );
+ }
+
+@@ -8837,7 +8912,7 @@
+     (void)request;
+     memset( &reply, 0, sizeof(reply) );
+     pthread_mutex_lock( &horizon_server_objects_mutex );
+-    reply.handle = horizon_thread_desktop;
++    reply.handle = horizon_desktop_locked( connection );
+     if (reply.handle &&
+         (desktop = horizon_server_find_handle_object_locked( reply.handle, HORIZON_SERVER_OBJECT_DESKTOP )))
+         reply.locator = desktop->desktop_locator;
+@@ -8851,6 +8926,7 @@
+     const struct horizon_set_thread_desktop_request *request = (const void *)message;
+     struct horizon_set_thread_desktop_reply reply;
+     struct horizon_server_object *desktop;
++    unsigned int *slot;
+
+     memset( &reply, 0, sizeof(reply) );
+     (void)request;
+@@ -8859,7 +8935,9 @@
+         reply.header.error = HORIZON_STATUS_INVALID_HANDLE;
+     else
+     {
+-        horizon_thread_desktop = request->handle;
++        if (connection->thread) connection->thread->thread_desktop = request->handle;
++        slot = horizon_process_desktop_slot_locked( connection->pid );
++        if (slot && !*slot) *slot = request->handle;
+         reply.locator = desktop->desktop_locator;
+     }
+     pthread_mutex_unlock( &horizon_server_objects_mutex );
+@@ -9219,7 +9297,7 @@
+     struct horizon_user_class *class;
+     struct horizon_shared_object *shared;
+     struct horizon_obj_locator locator;
+-    unsigned int desktop_handle = horizon_thread_desktop;
++    unsigned int desktop_handle = horizon_desktop_locked( horizon_server_current );
+     unsigned int status, handle;
+
+     *ret = NULL;
+@@ -9811,7 +9889,7 @@
+     else if (request->desktop || !window)  /* top-level windows */
+     {
+         desktop = horizon_server_find_handle_object_locked( request->desktop ? request->desktop :
+-                                                            horizon_thread_desktop,
++                                                            horizon_desktop_locked( connection ),
+                                                             HORIZON_SERVER_OBJECT_DESKTOP );
+         if (request->desktop && !desktop) reply.header.error = HORIZON_STATUS_INVALID_HANDLE;
+         else if (desktop && desktop->desktop_top_window && !(request->desktop && request->children))
+@@ -9825,7 +9903,7 @@
+     else
+     {
+         horizon_server_append_window_locked( window, request->tid, handles, &count, max_count );
+-        desktop = horizon_server_find_handle_object_locked( horizon_thread_desktop,
++        desktop = horizon_server_find_handle_object_locked( horizon_desktop_locked( connection ),
+                                                             HORIZON_SERVER_OBJECT_DESKTOP );
+         if (desktop && desktop->desktop_top_window == window->handle &&
+             (msg_window = horizon_server_find_window_locked( desktop->desktop_msg_window )))
+@@ -12567,9 +12645,8 @@
+     (void)message;
+     memset( &reply, 0, sizeof(reply) );
+     pthread_mutex_lock( &horizon_server_objects_mutex );
+-    if (!horizon_thread_desktop ||
+-        !(desktop = horizon_server_find_handle_object_locked( horizon_thread_desktop,
+-                                                              HORIZON_SERVER_OBJECT_DESKTOP )))
++    if (!(desktop = horizon_server_find_handle_object_locked( horizon_desktop_locked( connection ),
++                                                             HORIZON_SERVER_OBJECT_DESKTOP )))
+         reply.header.error = HORIZON_STATUS_INVALID_HANDLE;
+     else
+     {

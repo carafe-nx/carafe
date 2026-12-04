@@ -54,6 +54,14 @@ for dll in $dlls; do
         printf '%s: missing link recipe\n' "$dll" >&2
         exit 1
     fi
+    spec=$module/${name%.dll}.spec
+    if [ -f "$src/$spec" ]; then
+        case "$link" in
+            *" $autorun/$spec "*) ;;
+            *) printf '%s: missing link input for patched %s\n' "$dll" "$spec" >&2; exit 1 ;;
+        esac
+        link=$(printf '%s' "$link" | sed "s# $autorun/$spec # $src/$spec #")
+    fi
     objects=$(printf '%s' "$link" | tr ' ' '\n' | grep "^$module/[a-z0-9_]*-windows/[a-z0-9_]*\.o$" || true)
     for source in $(find "$src" -name '*.c' 2>/dev/null); do
         file=${source#"$src"/}

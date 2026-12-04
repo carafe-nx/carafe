@@ -1,0 +1,10 @@
+Carafe: export the private entry point for shared WoW64 process initialization.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/dlls/wow64/wow64.spec
++++ b/dlls/wow64/wow64.spec
+@@ -29,3 +29,4 @@
+
+ # Private handshake for the native Horizon bootstrap; does not change defaults.
+ @ extern -private -arch=aarch64 __wine_switch_cpu_dll
++@ stdcall -private -arch=aarch64 __wine_switch_init_wow64_process()

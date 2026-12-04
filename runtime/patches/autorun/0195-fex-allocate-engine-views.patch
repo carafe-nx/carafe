@@ -1,0 +1,59 @@
+Carafe: keep the shared WoW64 engine's native virtual views outside guest teardown.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/horizon-wine/source/fex_unix.c
++++ b/horizon-wine/source/fex_unix.c
+@@ -16,6 +16,7 @@
+ extern NTSTATUS wine_nx_fex_protect_code( void *base, BOOL enable );
+ extern int wine_nx_fex_exception_attach(void);
+ extern unsigned int wine_nx_virtual_get_guest_ctx(void);
++extern unsigned int wine_nx_virtual_set_guest_ctx( unsigned int ctx );
+ static pthread_mutex_t allocation_lock = PTHREAD_MUTEX_INITIALIZER;
+
+ struct guest_code
+@@ -61,6 +62,35 @@
+     return wine_nx_fex_protect_code( (void *)(uintptr_t)p->address, p->enable );
+ }
+
++static NTSTATUS allocate_engine_view( void *args )
++{
++    struct { uint64_t address, size, commit, wide; } *p = args;
++    MEM_ADDRESS_REQUIREMENTS requirements = {0};
++    MEM_EXTENDED_PARAMETER parameter = {0};
++    unsigned int previous;
++    ULONG type = MEM_RESERVE | MEM_TOP_DOWN;
++    NTSTATUS status;
++    SIZE_T size;
++    void *base;
++
++    if (!p || !p->size || p->size > SIZE_MAX || p->commit > 1 || p->wide > 1) return STATUS_INVALID_PARAMETER;
++    size = p->size;
++    base = (void *)(uintptr_t)p->address;
++    if (p->commit) type |= MEM_COMMIT;
++    if (p->wide && !base)
++    {
++        requirements.LowestStartingAddress = (void *)(uintptr_t)0x100000000ull;
++        parameter.Type = MemExtendedParameterAddressRequirements;
++        parameter.Pointer = &requirements;
++    }
++    previous = wine_nx_virtual_set_guest_ctx( amd64_guest_context() );
++    status = NtAllocateVirtualMemoryEx( NtCurrentProcess(), &base, &size, type, PAGE_READWRITE,
++                                         parameter.Type ? &parameter : NULL, !!parameter.Type );
++    wine_nx_virtual_set_guest_ctx( previous );
++    if (!status) p->address = (uintptr_t)base;
++    return status;
++}
++
+ static NTSTATUS allocate( void *args )
+ {
+     struct wine_nx_fex_memory *p = args;
+@@ -230,7 +260,8 @@
+ const unixlib_entry_t wine_nx_fex_unix_funcs[] =
+ {
+     unsupported, unsupported, unsupported, unsupported, stats_area, stats_delete, unsupported,
+-    query, allocate, release, flush, attach_thread, heap_allocate, heap_reallocate, heap_free, protect_code
++    query, allocate, release, flush, attach_thread, heap_allocate, heap_reallocate, heap_free, protect_code,
++    allocate_engine_view
+ };
+
+ C_ASSERT( sizeof(struct wine_nx_fex_query) == 8 );

@@ -1,0 +1,13 @@
+Carafe: declare the Horizon entry point for engine virtual memory.
+MIT, as the file it changes.
+
+--- a/FEXCore/include/FEXCore/Utils/Horizon.h
++++ b/FEXCore/include/FEXCore/Utils/Horizon.h
+@@ -6,6 +6,7 @@
+ namespace FEXCore::Allocator {
+ bool HorizonInitialize();
+ bool HorizonAttachThread();
++void* HorizonAllocateEngineView(void* Base, size_t Size, bool Commit);
+ void* HorizonAllocateJit(size_t Size);
+ bool HorizonFreeJit(void* Pointer);
+ void* HorizonWritableAddress(const void* Pointer);

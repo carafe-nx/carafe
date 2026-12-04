@@ -1,0 +1,68 @@
+Carafe: separate shared WoW64 process initialization from the work list owned by each guest.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/dlls/wow64/syscall.c
++++ b/dlls/wow64/syscall.c
+@@ -1083,8 +1083,13 @@
+     *p__wine_syscall_dispatcher = PtrToUlong( pBTCpuGetBopCode() );
+     *p__wine_unix_call_dispatcher = PtrToUlong( p__wine_get_unix_opcode() );
+
+-    if (wow64info->CpuFlags & WOW64_CPUFLAGS_SOFTWARE) create_cross_process_work_list( wow64info );
+-    if (peb32) *(WOW64INFO *)(peb32 + 1) = *wow64info;
++#ifdef __aarch64__
++    if (!__wine_switch_cpu_dll)
++#endif
++    {
++        if (wow64info->CpuFlags & WOW64_CPUFLAGS_SOFTWARE) create_cross_process_work_list( wow64info );
++        if (peb32) *(WOW64INFO *)(peb32 + 1) = *wow64info;
++    }
+
+     if (current_machine == IMAGE_FILE_MACHINE_I386)
+     {
+@@ -1112,7 +1117,16 @@
+     {
+         PEB32 *peb32 = ULongToPtr( NtCurrentTeb32()->Peb );
+         WOW64INFO *child_info = (WOW64INFO *)(peb32 + 1);
+-        *child_info = *wow64info;
++        if (!child_info->NativeSystemPageSize)
++        {
++            *child_info = *wow64info;
++#ifdef __aarch64__
++            if (__wine_switch_cpu_dll && (child_info->CpuFlags & WOW64_CPUFLAGS_SOFTWARE) &&
++                (status = create_cross_process_work_list( child_info ))) return status;
++            if (__wine_switch_cpu_dll && pBTCpuFlushInstructionCache2)
++                pBTCpuFlushInstructionCache2( NULL, 0 );
++#endif
++        }
+         NtCurrentTeb()->TlsSlots[WOW64_TLS_WOW64INFO] = child_info;
+     }
+     else
+@@ -1555,13 +1569,25 @@
+ /**********************************************************************
+  *           Wow64LdrpInitialize  (wow64.@)
+  */
+-void WINAPI Wow64LdrpInitialize( CONTEXT *context )
++static NTSTATUS init_process_once(void)
+ {
+     static RTL_RUN_ONCE init_done;
++
++    return RtlRunOnceExecuteOnce( &init_done, process_init, NULL, NULL );
++}
++
++#ifdef __aarch64__
++NTSTATUS WINAPI __wine_switch_init_wow64_process(void)
++{
++    return init_process_once();
++}
++#endif
++
++void WINAPI Wow64LdrpInitialize( CONTEXT *context )
++{
+     NTSTATUS status;
+
+-    RtlRunOnceExecuteOnce( &init_done, process_init, NULL, NULL );
+-    if ((status = thread_init()))
++    if ((status = init_process_once()) || (status = thread_init()))
+     {
+         ERR( "CPU thread initialization failed, status %#lx\n", status );
+         RtlRaiseStatus( status );

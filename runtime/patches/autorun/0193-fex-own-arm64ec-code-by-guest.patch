@@ -1,0 +1,144 @@
+Carafe: track ARM64EC JIT code for release with the guest process that owns the engine.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/horizon-wine/source/fex_unix.c
++++ b/horizon-wine/source/fex_unix.c
+@@ -7,6 +7,7 @@
+ #define WIN32_NO_STATUS
+ #include "windef.h"
+ #include "winternl.h"
++#include "wine/list.h"
+ #include "wine/unixlib.h"
+ #include "../fex/unixlib.h"
+ #include "fex_jit.h"
+@@ -14,8 +15,25 @@
+ extern NTSTATUS wine_nx_set_fex_code_range( void *base, SIZE_T size, BOOL enable );
+ extern NTSTATUS wine_nx_fex_protect_code( void *base, BOOL enable );
+ extern int wine_nx_fex_exception_attach(void);
++extern unsigned int wine_nx_virtual_get_guest_ctx(void);
+ static pthread_mutex_t allocation_lock = PTHREAD_MUTEX_INITIALIZER;
+
++struct guest_code
++{
++    struct list entry;
++    unsigned int ctx;
++    void *rx;
++    size_t size;
++};
++
++static struct list guest_code = LIST_INIT( guest_code );
++
++static unsigned int amd64_guest_context(void)
++{
++    TEB *teb = NtCurrentTeb();
++    return teb && !teb->WowTebOffset ? wine_nx_virtual_get_guest_ctx() : 0;
++}
++
+ static NTSTATUS unsupported( void *args )
+ {
+     (void)args;
+@@ -46,16 +64,20 @@
+ static NTSTATUS allocate( void *args )
+ {
+     struct wine_nx_fex_memory *p = args;
++    struct guest_code *code = NULL;
++    unsigned int ctx = amd64_guest_context();
+     void *rx, *rw;
+     NTSTATUS status;
+     int error;
+
+     if (!p || !p->size || (p->size & 4095)) return STATUS_INVALID_PARAMETER;
+     p->rx = p->rw = 0;
++    if (ctx && !(code = malloc( sizeof(*code) ))) return STATUS_NO_MEMORY;
+     pthread_mutex_lock( &allocation_lock );
+     error = wine_nx_fex_jit_create( p->size, &rx, &rw );
+     if (error)
+     {
++        free( code );
+         pthread_mutex_unlock( &allocation_lock );
+         return error == EINVAL ? STATUS_INVALID_PARAMETER : STATUS_NO_MEMORY;
+     }
+@@ -63,35 +85,74 @@
+     if (status)
+     {
+         wine_nx_fex_jit_close( rx );
++        free( code );
+         pthread_mutex_unlock( &allocation_lock );
+         return status;
+     }
++    if (code)
++    {
++        code->ctx = ctx;
++        code->rx = rx;
++        code->size = p->size;
++        list_add_head( &guest_code, &code->entry );
++    }
+     p->rx = (ULONG_PTR)rx;
+     p->rw = (ULONG_PTR)rw;
+     pthread_mutex_unlock( &allocation_lock );
+     return STATUS_SUCCESS;
+ }
+
++static NTSTATUS release_code_locked( void *rx, size_t size )
++{
++    NTSTATUS status;
++
++    if (wine_nx_fex_jit_size( rx ) != size) return STATUS_INVALID_PARAMETER;
++    if ((status = wine_nx_set_fex_code_range( rx, size, FALSE ))) return status;
++    if (wine_nx_fex_jit_close( rx ))
++    {
++        wine_nx_set_fex_code_range( rx, size, TRUE );
++        return STATUS_UNSUCCESSFUL;
++    }
++    return STATUS_SUCCESS;
++}
++
+ static NTSTATUS release( void *args )
+ {
+     struct wine_nx_fex_memory *p = args;
+-    NTSTATUS status = STATUS_INVALID_PARAMETER;
++    struct guest_code *code;
++    NTSTATUS status;
+     void *rx;
++
+     if (!p || !p->size || !p->rx) return STATUS_INVALID_PARAMETER;
+     rx = (void *)(ULONG_PTR)p->rx;
+     pthread_mutex_lock( &allocation_lock );
+-    if (wine_nx_fex_jit_size( rx ) != p->size) goto done;
+-    if ((status = wine_nx_set_fex_code_range( rx, p->size, FALSE ))) goto done;
+-    if (wine_nx_fex_jit_close( rx ))
+-    {
+-        wine_nx_set_fex_code_range( rx, p->size, TRUE );
+-        status = STATUS_UNSUCCESSFUL;
+-    }
+-done:
++    status = release_code_locked( rx, p->size );
++    if (!status)
++        LIST_FOR_EACH_ENTRY( code, &guest_code, struct guest_code, entry )
++            if (code->rx == rx)
++            {
++                list_remove( &code->entry );
++                free( code );
++                break;
++            }
+     pthread_mutex_unlock( &allocation_lock );
+     return status;
+ }
+
++void wine_nx_fex_release_guest_code( unsigned int ctx )
++{
++    struct guest_code *code, *next;
++
++    pthread_mutex_lock( &allocation_lock );
++    LIST_FOR_EACH_ENTRY_SAFE( code, next, &guest_code, struct guest_code, entry )
++        if (code->ctx == ctx && !release_code_locked( code->rx, code->size ))
++        {
++            list_remove( &code->entry );
++            free( code );
++        }
++    pthread_mutex_unlock( &allocation_lock );
++}
++
+ static NTSTATUS flush( void *args )
+ {
+     struct wine_nx_fex_memory *p = args;

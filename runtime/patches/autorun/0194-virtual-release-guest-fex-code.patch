@@ -1,0 +1,16 @@
+Carafe: release a finished guest's ARM64EC JIT code before tearing down its views.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -5555,6 +5555,10 @@
+     unsigned int i, released = 0;
+
+     if (!ctx_id) return 0;
++#ifdef WINE_NX_FEX
++    extern void wine_nx_fex_release_guest_code( unsigned int ctx );
++    wine_nx_fex_release_guest_code( ctx_id );
++#endif
+     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+     for (i = 0; i < ARRAY_SIZE(guest_va_contexts); i++)
+     {

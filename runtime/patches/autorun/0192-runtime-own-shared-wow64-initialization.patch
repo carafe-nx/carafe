@@ -1,0 +1,76 @@
+Carafe: allocate the shared WoW64 engine state outside child virtual memory before starting guest code.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/horizon-wine/source/runtime.c
++++ b/horizon-wine/source/runtime.c
+@@ -2589,9 +2589,10 @@
+ #ifdef WINE_NX_BOX64_INTERPRETER
+ extern NTSTATUS wine_nx_init_wow64_peb( RTL_USER_PROCESS_PARAMETERS *, void * );
+ extern NTSTATUS wine_nx_prepare_wow64_ntdll( HMODULE, HMODULE );
+-extern NTSTATUS wine_nx_loader_prepare_wow64( HMODULE *, void **, BOOL );
++extern NTSTATUS wine_nx_loader_prepare_wow64( HMODULE *, void **, void **, BOOL );
+
+ static void *runtime_wow64_initialize;
++static void *runtime_wow64_process_initialize;
+ extern void (*wine_nx_wow64_thread_start)( PRTL_THREAD_START_ROUTINE, void *, BOOL, TEB * );
+
+ static NTSTATUS runtime_init_x86_context( TEB *teb, void *entry, void *arg )
+@@ -2644,7 +2645,7 @@
+     status = wine_nx_loader_bootstrap( main_nt_name );
+     log_line( "[WOW64] native loader bootstrap status=%08x", status );
+     if (status) return status;
+-    status = wine_nx_loader_prepare_wow64( &native, &initialize, runtime_fex );
++    status = wine_nx_loader_prepare_wow64( &native, &initialize, NULL, runtime_fex );
+     log_line( "[WOW64] native DLLs status=%08x", status );
+     if (status) return status;
+     status = map_pe_image( WINE_NX_RUNTIME_SYSWOW64 "/ntdll.dll", (void **)&guest, &size );
+@@ -3215,7 +3216,7 @@
+     TEB *saved_teb;
+     TEB *saved_active_pe_teb;
+     HMODULE native = NULL, shared_guest = NULL;
+-    void *initialize = NULL;
++    void *initialize = NULL, *initialize_process = NULL;
+     SIZE_T guest_size = 0;
+     static void *wow64_bootstrap_block;
+     static RTL_USER_PROCESS_PARAMETERS wow64_bootstrap_params;
+@@ -3350,7 +3351,7 @@
+     wine_nx_set_active_pe_teb( bootstrap_teb );
+     status = wine_nx_loader_bootstrap( image_name );
+     if (!status)
+-        status = wine_nx_loader_prepare_wow64( &native, &initialize, runtime_fex );
++        status = wine_nx_loader_prepare_wow64( &native, &initialize, &initialize_process, runtime_fex );
+     data->teb = saved_teb;
+     wine_nx_set_active_pe_teb( saved_active_pe_teb );
+     bootstrap_teb->ChpeV2CpuAreaInfo = NULL;
+@@ -3373,6 +3374,7 @@
+         runtime_wow64_ldr_peb = bootstrap_peb;
+         runtime_copy_wow64_loader_peb( ctx->peb, runtime_wow64_ldr_peb );
+         runtime_wow64_native_ntdll = native;
++        runtime_wow64_process_initialize = initialize_process;
+         runtime_wow64_initialize = initialize;
+         wine_nx_wow64_thread_start = runtime_start_x86_thread;
+         log_line( "[WOW64] on-demand child init ready native=%p guest=%p init=%p",
+@@ -3449,15 +3451,21 @@
+             memcpy( ctx->ExtendedRegisters, &fx, sizeof(fx) );
+             teb->TlsSlots[WOW64_TLS_MAX_NUMBER - 2] = launch.ntdll_module;
+             teb->TlsSlots[WOW64_TLS_MAX_NUMBER - 1] = launch.child_ldr_init;
+-            call_pe_entry_point( runtime_wow64_initialize );
++            if (runtime_wow64_process_initialize)
++            {
++                unsigned int prev_ctx = wine_nx_virtual_set_guest_ctx( 0 );
++                exit_code = call_pe_entry_point( runtime_wow64_process_initialize );
++                wine_nx_virtual_set_guest_ctx( prev_ctx );
++            }
++            if (!runtime_wow64_process_initialize || !exit_code) call_pe_entry_point( runtime_wow64_initialize );
+         }
+     }
+ #endif
+
+     horizon_guest_process_begin_exit( launch.child_pid,
+                                       HandleToULong( teb->ClientId.UniqueThread ),
+-                                      STATUS_UNSUCCESSFUL );
+-    NtTerminateThread( GetCurrentThread(), STATUS_UNSUCCESSFUL );
++                                      exit_code ? exit_code : STATUS_UNSUCCESSFUL );
++    NtTerminateThread( GetCurrentThread(), exit_code ? exit_code : STATUS_UNSUCCESSFUL );
+     return TRUE;
+ }

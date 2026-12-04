@@ -11,6 +11,10 @@ bool HorizonAttachThread() {
     return true;
 }
 
+void* HorizonAllocateEngineView(void* base, size_t size, bool commit) {
+    return VirtualAlloc(base, size, MEM_RESERVE | MEM_TOP_DOWN | (commit ? MEM_COMMIT : 0), PAGE_READWRITE);
+}
+
 bool HorizonProtectCode(uint64_t address, bool enable) {
     DWORD previous;
     return VirtualProtect(reinterpret_cast<void*>(address), 4096,

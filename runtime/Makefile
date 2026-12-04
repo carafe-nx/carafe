@@ -29,7 +29,7 @@ MONO_VERSION := 11.3.0
 MONO_ARCHIVE := $(BUILD)/wine-mono-$(MONO_VERSION)-arm64.tar.xz
 MONO_URL := https://github.com/wine-mono/wine-mono/releases/download/wine-mono-$(MONO_VERSION)/wine-mono-$(MONO_VERSION)-arm64.tar.xz
 
-.PHONY: all fetch check-image headers orchestrator-test log-budget-test section-memory-test overlapped-pipe-test wine pe fex dxvk loader layout layout-files quick clean
+.PHONY: all fetch check-image headers orchestrator-test log-budget-test section-memory-test overlapped-pipe-test guest-process-windows-test wine pe fex dxvk loader layout layout-files quick clean
 
 all: layout
 
@@ -88,6 +88,15 @@ overlapped-pipe-test:
 		-o $(BUILD)/overlapped-pipe-test/x86/overlapped-pipe-test.exe $(CURDIR)/tests/overlapped_pipe_test.c
 	x86_64-w64-mingw32-clang -std=c11 -O2 -Wall -Wextra -Werror -municode \
 		-o $(BUILD)/overlapped-pipe-test/x64/overlapped-pipe-test.exe $(CURDIR)/tests/overlapped_pipe_test.c
+
+guest-process-windows-test:
+	mkdir -p $(BUILD)/guest-process-windows-test
+	x86_64-w64-mingw32-clang -std=c11 -O2 -Wall -Wextra -Werror -municode \
+		-o $(BUILD)/guest-process-windows-test/guest-process-windows-test.exe $(CURDIR)/tests/guest_process_windows_test.c -luser32
+	i686-w64-mingw32-clang -std=c11 -O2 -Wall -Wextra -Werror -municode -DGUEST_PROCESS_CHILD \
+		-o $(BUILD)/guest-process-windows-test/guest-window-x86.exe $(CURDIR)/tests/guest_process_windows_test.c -luser32
+	x86_64-w64-mingw32-clang -std=c11 -O2 -Wall -Wextra -Werror -municode -DGUEST_PROCESS_CHILD \
+		-o $(BUILD)/guest-process-windows-test/guest-window-x64.exe $(CURDIR)/tests/guest_process_windows_test.c -luser32
 
 section-memory-test:
 	mkdir -p $(BUILD)/section-memory-test/dlls/ntdll/unix
