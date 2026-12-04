@@ -1,0 +1,47 @@
+Carafe: map NLS data within the address limit of the calling WoW64 guest.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/dlls/ntdll/unix/env.c
++++ b/dlls/ntdll/unix/env.c
+@@ -2257,6 +2257,23 @@
+ /**************************************************************************
+  *      NtGetNlsSectionPtr  (NTDLL.@)
+  */
++static NTSTATUS map_nls_section( HANDLE section, void **ptr, SIZE_T *size )
++{
++#ifdef __SWITCH__
++    extern ULONG_PTR wine_nx_virtual_get_teb_wow_limit( const TEB *teb );
++    TEB *teb = NtCurrentTeb();
++    if (teb && teb->WowTebOffset)
++    {
++        ULONG_PTR limit = wine_nx_virtual_get_teb_wow_limit( teb );
++        *ptr = NULL;
++        *size = 0;
++        return NtMapViewOfSection( section, NtCurrentProcess(), ptr, limit ? limit : 0xffffffffu,
++                                    0, NULL, size, ViewShare, 0, PAGE_READONLY );
++    }
++#endif
++    return map_section( section, ptr, size, PAGE_READONLY );
++}
++
+ NTSTATUS WINAPI NtGetNlsSectionPtr( ULONG type, ULONG id, void *unknown, void **ptr, SIZE_T *size )
+ {
+     static const WCHAR sortdirW[] = {'\\','?','?','\\','C',':','\\','w','i','n','d','o','w','s','\\',
+@@ -2287,7 +2304,7 @@
+     }
+     if (!status)
+     {
+-        status = map_section( handle, ptr, size, PAGE_READONLY );
++        status = map_nls_section( handle, ptr, size );
+         NtClose( handle );
+     }
+     return status;
+@@ -2330,7 +2347,7 @@
+     }
+     if (!status)
+     {
+-        status = map_section( handle, ptr, &mapsize, PAGE_READONLY );
++        status = map_nls_section( handle, ptr, &mapsize );
+         NLS_TRACE( "[NLS] map_section -> status=0x%08x *ptr=%p mapsize=0x%lx", (unsigned)status, *ptr, (unsigned long)mapsize );
+         NtClose( handle );
+     }
