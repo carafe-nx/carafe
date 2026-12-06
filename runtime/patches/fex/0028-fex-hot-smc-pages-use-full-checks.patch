@@ -1,0 +1,54 @@
+Carafe: under MTrack on Horizon, a code page that keeps taking write faults stops being re-armed.
+After 16 faults it joins the natively written intervals, so the frontend gives its blocks full SMC checks
+instead of paying a fault, an invalidation and a recompile for every guest write to that page. Packers
+that keep writable data on the same page as the loop that writes it otherwise stall.
+MIT, as the file it changes.
+
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -12,6 +12,9 @@
+ #ifdef FEX_HORIZON
+ #include <FEXCore/Utils/Horizon.h>
+ #endif
++#ifdef FEX_HORIZON
++#include <mutex>
++#endif
+ 
+ namespace FEX::Windows {
+ InvalidationTracker::InvalidationTracker(FEXCore::Context::Context& CTX, const std::unordered_map<DWORD, FEXCore::Core::InternalThreadState*>& Threads)
+@@ -263,6 +266,35 @@
+       // Invalidate, then unprotect the faulting page with the compilation lock held to ensure that any racing invalidations are not dropped.
+ #ifdef FEX_HORIZON
+       if (!FEXCore::Allocator::HorizonProtectCode(FaultAddress & FEXCore::Utils::FEX_PAGE_MASK, false)) return false;
++      // Carafe: a page that keeps faulting holds both code and data that the guest writes (packer loops,
++      // self-modifying stubs). Re-arming it after every compile costs a fault, an invalidation and a recompile
++      // per guest write. After HotPageFaults faults, leave the page writable and let the frontend give the
++      // blocks on it full SMC checks, as for natively written pages.
++      if (PermissionSMC) {
++        static constexpr size_t HotPageSlots = 512;
++        static constexpr uint32_t HotPageFaults = 16;
++        struct HotPageSlot {
++          uint64_t Page;
++          uint32_t Count;
++        };
++        static HotPageSlot HotPages[HotPageSlots] {};
++        static std::mutex HotPagesLock;
++        const uint64_t Page = FaultAddress & FEXCore::Utils::FEX_PAGE_MASK;
++        bool Promote = false;
++        {
++          std::scoped_lock HotLock(HotPagesLock);
++          auto& Slot = HotPages[(Page >> 12) % HotPageSlots];
++          if (Slot.Page != Page) {
++            Slot.Page = Page;
++            Slot.Count = 0;
++          }
++          Promote = ++Slot.Count == HotPageFaults;
++        }
++        if (Promote) {
++          std::unique_lock Lock(IntervalsLock);
++          NativeWriteIntervals.Insert({Page, Page + FEXCore::Utils::FEX_PAGE_SIZE});
++        }
++      }
+ #else
+       ULONG TmpProt;
+       void* TmpAddress = reinterpret_cast<void*>(FaultAddress);
