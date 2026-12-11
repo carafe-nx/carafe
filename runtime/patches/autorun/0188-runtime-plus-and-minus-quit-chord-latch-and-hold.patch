@@ -1,0 +1,27 @@
+Carafe: latch L/R and require a 5 s + and - hold to quit.
+Opening the overlay menu uses L + R + Plus + Minus; releasing L and R slightly before Plus
+and Minus previously triggered the 1 s quit chord and closed the game. Latching L/R until
+both Plus and Minus are released and raising the hold to 5 s prevents accidental exits.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/horizon-wine/source/runtime.c
++++ b/horizon-wine/source/runtime.c
+@@ -1186,9 +1186,16 @@ int wine_nx_pointer_poll( int *x, int *y, unsigned int *buttons )
+     wine_nx_pointer_moved |= moved;
+     {
+         const u64 chord = HidNpadButton_Plus | HidNpadButton_Minus;
+-        if ((all_held & (chord | HidNpadButton_L | HidNpadButton_R)) != chord) quit_since = 0;
++        static int quit_blocked;
++
++        /* + and - end the game after 5 s, long enough that pressing L and R with them
++         * (the settings menu) always gets there first. Letting go of L and R first
++         * must not leave + and - to end the game; only releasing both clears the latch. */
++        if (all_held & (HidNpadButton_L | HidNpadButton_R)) quit_blocked = 1;
++        else if (!(all_held & chord)) quit_blocked = 0;
++        if (quit_blocked || (all_held & chord) != chord) quit_since = 0;
+         else if (!quit_since) quit_since = now;
+-        else if (armTicksToNs( now - quit_since ) >= 1000000000ull) leave = 1;
++        else if (armTicksToNs( now - quit_since ) >= 5000000000ull) leave = 1;
+     }
+     pthread_mutex_unlock( &wine_nx_pointer_mutex );
+     if (carafeHidPoll) carafeHidPoll();
