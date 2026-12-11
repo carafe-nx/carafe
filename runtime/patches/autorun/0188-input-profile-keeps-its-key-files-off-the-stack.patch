@@ -1,0 +1,51 @@
+Carafe: keep the 8 KB launcher_kv structs off the stack when loading an input profile.
+The overlay settings menu applies a changed control on a thread with a small stack, where two
+launcher_kv locals overflowed it.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/horizon-wine/source/input_profile.c
++++ b/horizon-wine/source/input_profile.c
+@@ -1,5 +1,6 @@
+ #include <errno.h>
+ #include <math.h>
++#include <stdlib.h>
+ #include <sys/stat.h>
+ #include "input_profile.h"
+ #include "key_names.h"
+@@ -146,10 +147,16 @@ void input_profile_apply( struct input_profile *p, const struct launcher_kv *kv
+ int input_profile_global( const char *root, int keyboard_auto, struct input_profile *profile,
+                           struct launcher_kv *editable, char *path, size_t size )
+ {
+-    struct launcher_kv legacy;
++    /* off the stack: a launcher_kv is 8 KB, and the settings menu reads the profile on a thread with little of it */
++    struct launcher_kv *legacy = malloc( sizeof(*legacy) );
++    int ok;
++
++    if (!legacy) return 0;
+     input_profile_defaults( profile, keyboard_auto );
+-    if ((size_t)snprintf( path, size, "%s/keys.txt", root ) >= size || !launcher_kv_load( &legacy, path )) return 0;
+-    input_profile_apply( profile, &legacy );
++    ok = (size_t)snprintf( path, size, "%s/keys.txt", root ) < size && launcher_kv_load( legacy, path );
++    if (ok) input_profile_apply( profile, legacy );
++    free( legacy );
++    if (!ok) return 0;
+     if ((size_t)snprintf( path, size, "%s/config/keys.txt", root ) >= size || !launcher_kv_load( editable, path )) return 0;
+     input_profile_apply( profile, editable );
+     return 1;
+@@ -158,9 +165,14 @@ int input_profile_global( const char *root, int keyboard_auto, struct input_prof
+ int input_profile_program( const char *root, const char *program, int keyboard_auto,
+                            struct input_profile *profile, struct launcher_kv *editable, char *path, size_t size )
+ {
+-    struct launcher_kv global;
++    struct launcher_kv *global = malloc( sizeof(*global) );
+     size_t len = strlen( program );
+-    if (!input_profile_global( root, keyboard_auto, profile, &global, path, size )) return 0;
++    int ok;
++
++    if (!global) return 0;
++    ok = input_profile_global( root, keyboard_auto, profile, global, path, size );
++    free( global );
++    if (!ok) return 0;
+     if (len > 4 && !strcasecmp( program + len - 4, ".exe" ))
+     {
+         if ((size_t)snprintf( path, size, "%.*s.keys.txt", (int)len - 4, program ) >= size ||
