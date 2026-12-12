@@ -1,0 +1,32 @@
+Carafe: allow get_window_children_from_point to descend from the desktop root window.
+The Horizon server creates desktop_top_window with an empty {0,0,0,0} rect, so
+horizon_server_collect_windows_from_point_locked rejected every point and caused
+NtUserWindowFromPoint() to always return NULL. Skip the rect check on the root
+desktop window and ignore layered+transparent windows.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/dlls/ntdll/unix/horizon.c
++++ b/dlls/ntdll/unix/horizon.c
+@@ -10191,12 +10191,18 @@
+ {
+     struct horizon_rectangle window_rect, client_rect;
+     struct horizon_user_window *child;
++    int is_root = !window->parent;
+ 
+-    horizon_server_window_screen_rects_locked( window, &window_rect, &client_rect );
+-    if (!horizon_server_point_in_rect( &window_rect, x, y )) return;
++    if (!is_root)
++    {
++        if ((window->ex_style & (HORIZON_WS_EX_LAYERED | HORIZON_WS_EX_TRANSPARENT)) ==
++            (HORIZON_WS_EX_LAYERED | HORIZON_WS_EX_TRANSPARENT)) return;
++        horizon_server_window_screen_rects_locked( window, &window_rect, &client_rect );
++        if (!horizon_server_point_in_rect( &window_rect, x, y )) return;
++    }
+ 
+-    if (!(window->style & (HORIZON_WS_MINIMIZE | HORIZON_WS_DISABLED)) &&
+-        horizon_server_point_in_rect( &client_rect, x, y ))
++    if (is_root || (!(window->style & (HORIZON_WS_MINIMIZE | HORIZON_WS_DISABLED)) &&
++                    horizon_server_point_in_rect( &client_rect, x, y )))
+     {
+         for (child = horizon_windows; child; child = child->next)
+         {
