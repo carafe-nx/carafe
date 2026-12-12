@@ -51,6 +51,7 @@ $(PE)/Makefile: | check-image
 	mkdir -p $(PE)
 	cd $(PE) && $(AUTORUN)/configure --enable-archs=aarch64,arm64ec,i386 \
 		--enable-winebox64=aarch64 --enable-winebox64ec=arm64ec \
+		i386_CFLAGS="-O2 -march=i586 -msse2" \
 		--disable-tests --without-x --without-freetype --without-alsa --without-pulse \
 		--without-dbus --without-fontconfig --without-udev --without-usb \
 		--without-gstreamer --enable-winegstreamer --without-vulkan
@@ -209,6 +210,7 @@ layout-files: wine pe fex dxvk loader $(MONO_ARCHIVE)
 	python3 $(CURDIR)/dshow/add-directshow-filters.py $(OUT)/romfs
 	cp -r $(SWITCH)/stage/switch/. $(OUT)/romfs/switch/
 	python3 $(CURDIR)/dxvk/use-dxvk.py $(OUT)/romfs $(DXVK_BUILD) $(DXVK_SRC)
+	python3 $(CURDIR)/wine-pe/flatten-i386-nops.py $(OUT)/romfs/switch/wine/drive_c/windows/syswow64
 	cp $(SWITCH)/wine-nx-runtime.elf $(OUT)/symbols/
 	cp $(ROOT)/assets/switch/NintendoLogo.png $(ROOT)/assets/switch/StartupMovie.gif \
 		$(OUT)/romfs/carafe/loading/
