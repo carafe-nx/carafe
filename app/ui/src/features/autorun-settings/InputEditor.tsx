@@ -9,13 +9,12 @@ import { Segmented } from "@/shared/ui/Segmented";
 import { Toggle } from "@/shared/ui/Toggle";
 import { BindingRow } from "./BindingRow";
 import { CatalogField } from "./CatalogField";
+import { CatalogGroup } from "./CatalogGroup";
 import { ControllerMap } from "./ControllerMap";
-import { findSetting } from "./catalogValues";
+import { findGroup, findSetting } from "./catalogValues";
 import styles from "./editors.module.css";
 
 type View = "map" | "list";
-
-const GYRO_SETTINGS = ["gyro-mode", "gyro-button", "gyro-detached", "gyro-joycon", "gyro-sensitivity", "pointer-visible"];
 
 type InputEditorProps = {
   value: InputSettings;
@@ -32,6 +31,8 @@ export function InputEditor({ value, onChange, catalog, settings, onSettingsChan
   const [view, setView] = useState<View>("map");
   const pad = value.mode === "controller";
   const layout = pad ? value.pad : value.keys;
+  const gyroGroup = catalog ? findGroup(catalog, "gyro") : undefined;
+  const pointerVisible = catalog ? findSetting(catalog, "pointer-visible") : undefined;
 
   const setCodes = (index: number, codes: number[]) => {
     const next = layout.map((binding, i) => (i === index ? { ...binding, codes } : binding));
@@ -51,48 +52,6 @@ export function InputEditor({ value, onChange, catalog, settings, onSettingsChan
           onChange={(mode) => onChange({ ...value, mode })}
         />
       </Field>
-      <div className={styles.grid2}>
-        <Field label={t("input.leftDeadzone", { value: value.leftDeadzone })} htmlFor="left-deadzone">
-          <input
-            id="left-deadzone"
-            className={styles.range}
-            type="range"
-            min={0}
-            max={25}
-            value={value.leftDeadzone}
-            onChange={(event) => onChange({ ...value, leftDeadzone: Number(event.target.value) })}
-          />
-        </Field>
-        <Field label={t("input.rightDeadzone", { value: value.rightDeadzone })} htmlFor="right-deadzone">
-          <input
-            id="right-deadzone"
-            className={styles.range}
-            type="range"
-            min={0}
-            max={25}
-            value={value.rightDeadzone}
-            onChange={(event) => onChange({ ...value, rightDeadzone: Number(event.target.value) })}
-          />
-        </Field>
-        <p className={styles.hint}>{t("input.deadzoneHint")}</p>
-      </div>
-      <Toggle
-        id="keyboard-auto"
-        label={t("input.keyboardAuto")}
-        hint={t("input.keyboardAutoHint")}
-        checked={value.keyboardAuto}
-        onChange={(keyboardAuto) => onChange({ ...value, keyboardAuto })}
-      />
-      {catalog && settings && onSettingsChange ? (
-        <div className={styles.grid2}>
-          {GYRO_SETTINGS.map((id) => {
-            const setting = findSetting(catalog, id);
-            return setting ? (
-              <CatalogField key={id} catalog={catalog} setting={setting} value={settings} onChange={onSettingsChange} />
-            ) : null;
-          })}
-        </div>
-      ) : null}
       <div className={styles.viewHead}>
         <Segmented<View>
           label={t("controls.view")}
@@ -135,6 +94,50 @@ export function InputEditor({ value, onChange, catalog, settings, onSettingsChan
           </table>
         </div>
       )}
+      <div className={styles.grid2}>
+        <Field label={t("input.leftDeadzone", { value: value.leftDeadzone })} htmlFor="left-deadzone">
+          <input
+            id="left-deadzone"
+            className={styles.range}
+            type="range"
+            min={0}
+            max={25}
+            value={value.leftDeadzone}
+            onChange={(event) => onChange({ ...value, leftDeadzone: Number(event.target.value) })}
+          />
+        </Field>
+        <Field label={t("input.rightDeadzone", { value: value.rightDeadzone })} htmlFor="right-deadzone">
+          <input
+            id="right-deadzone"
+            className={styles.range}
+            type="range"
+            min={0}
+            max={25}
+            value={value.rightDeadzone}
+            onChange={(event) => onChange({ ...value, rightDeadzone: Number(event.target.value) })}
+          />
+        </Field>
+        <p className={styles.hint}>{t("input.deadzoneHint")}</p>
+      </div>
+      <Toggle
+        id="keyboard-auto"
+        label={t("input.keyboardAuto")}
+        hint={t("input.keyboardAutoHint")}
+        checked={value.keyboardAuto}
+        onChange={(keyboardAuto) => onChange({ ...value, keyboardAuto })}
+      />
+      {catalog && settings && onSettingsChange ? (
+        <>
+          {pointerVisible ? (
+            <div className={styles.grid2}>
+              <CatalogField catalog={catalog} setting={pointerVisible} value={settings} onChange={onSettingsChange} />
+            </div>
+          ) : null}
+          {gyroGroup ? (
+            <CatalogGroup catalog={catalog} group={gyroGroup} value={settings} onChange={onSettingsChange} />
+          ) : null}
+        </>
+      ) : null}
     </div>
   );
 }

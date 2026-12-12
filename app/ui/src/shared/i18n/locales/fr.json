@@ -13,7 +13,9 @@
     },
     "groups": {
       "dxvk": "Options DXVK",
-      "fex": "Options FEX"
+      "fex": "Options FEX",
+      "sensitivity": "Sensibilité",
+      "gyro": "Gyroscope"
     },
     "pages": {
       "dxvk-memory": "Mémoire",

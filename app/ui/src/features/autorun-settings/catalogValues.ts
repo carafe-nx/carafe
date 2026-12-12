@@ -2,6 +2,7 @@ import type { TFunction } from "i18next";
 import type { AutorunSettings } from "@/shared/api/bindings/AutorunSettings";
 import type { Catalog } from "@/shared/api/bindings/Catalog";
 import type { Condition } from "@/shared/api/bindings/Condition";
+import type { Group } from "@/shared/api/bindings/Group";
 import type { Label } from "@/shared/api/bindings/Label";
 import type { Preset } from "@/shared/api/bindings/Preset";
 import type { Setting } from "@/shared/api/bindings/Setting";
@@ -30,6 +31,17 @@ export function findSetting(catalog: Catalog, id: string): Setting | undefined {
             return found;
           }
         }
+      }
+    }
+  }
+  return undefined;
+}
+
+export function findGroup(catalog: Catalog, id: string): Group | undefined {
+  for (const section of catalog.sections) {
+    for (const entry of section.entries) {
+      if (entry.kind === "group" && entry.id === id) {
+        return entry;
       }
     }
   }

@@ -13,7 +13,9 @@
     },
     "groups": {
       "dxvk": "DXVK 選項",
-      "fex": "FEX 選項"
+      "fex": "FEX 選項",
+      "sensitivity": "靈敏度",
+      "gyro": "陀螺儀"
     },
     "pages": {
       "dxvk-memory": "記憶體",

@@ -75,7 +75,7 @@ LGPL-2.1-or-later, as the file it changes.
  }
  
  /* The program showed or hid the mouse cursor. Programs that draw their own,
-@@ -1020,11 +1031,13 @@ void wine_nx_cursor_show( int visible )
+@@ -1020,7 +1031,8 @@ void wine_nx_cursor_show( int visible )
          wine_nx_cursor_visible = !!visible;
          wine_nx_cursor_moved = 1;  /* present the change */
      }
@@ -85,12 +85,7 @@ LGPL-2.1-or-later, as the file it changes.
 -    wine_nx_compositor_cursor( x, y, visible );
 +    wine_nx_compositor_cursor( x, y, shown );
  }
- 
-+
- /* The floating keyboard (osk.c) draws its labels with the console's own font,
-  * which stays mapped for as long as the service is open. */
- int wine_nx_osk_font( const void **data, size_t *size )
-@@ -1088,6 +1101,129 @@ extern void wine_nx_menu_poll( u64 held ) __attribute__((weak));
+@@ -1088,6 +1101,134 @@ extern void wine_nx_menu_poll( u64 held ) __attribute__((weak));
  extern void carafeHidPoll( void ) __attribute__((weak));
  
  
@@ -127,10 +122,14 @@ LGPL-2.1-or-later, as the file it changes.
 + * while the chosen button is held), and, when asked, only with detached Joy-Con. */
 +static int gyro_pointer_active( const struct input_profile *profile, u32 style, u64 held )
 +{
-+    if (profile->gyro_mode == 0) return 0;
-+    if (profile->gyro_detached && (style & HidNpadStyleTag_NpadHandheld)) return 0;
-+    if (profile->gyro_mode == 2)
-+        return !!(held & gyro_buttons[(unsigned int)profile->gyro_button % (sizeof(gyro_buttons) / sizeof(*gyro_buttons))]);
++    int mode = __atomic_load_n( &profile->gyro_mode, __ATOMIC_RELAXED );
++    int detached = __atomic_load_n( &profile->gyro_detached, __ATOMIC_RELAXED );
++    int button = __atomic_load_n( &profile->gyro_button, __ATOMIC_RELAXED );
++
++    if (mode == 0) return 0;
++    if (detached && (style & HidNpadStyleTag_NpadHandheld)) return 0;
++    if (mode == 2)
++        return !!(held & gyro_buttons[(unsigned int)button % (sizeof(gyro_buttons) / sizeof(*gyro_buttons))]);
 +    return __atomic_load_n( &wine_nx_gyro_on, __ATOMIC_RELAXED );
 +}
 +
@@ -157,17 +156,18 @@ LGPL-2.1-or-later, as the file it changes.
 +{
 +    float vx = 0, vy = 0, mag, lx, ly, scale;
 +
-+    pthread_once( &wine_nx_gyro_once, gyro_pointer_init );
 +    if (!gyro_pointer_active( profile, style, held )) return 0;
++    pthread_once( &wine_nx_gyro_once, gyro_pointer_init );
 +    if (style & HidNpadStyleTag_NpadHandheld)
 +    {
 +        if (!gyro_read( wine_nx_gyro_handheld, &vx, &vy )) return 0;
 +    }
 +    else if (style & HidNpadStyleTag_NpadJoyDual)
 +    {
++        int joycon = __atomic_load_n( &profile->gyro_joycon, __ATOMIC_RELAXED );
 +        /* gyro-joycon: 0 left, 1 right, 2 both (the average of the two) */
-+        if (profile->gyro_joycon == 0) { if (!gyro_read( wine_nx_gyro[1], &vx, &vy )) return 0; }
-+        else if (profile->gyro_joycon == 1) { if (!gyro_read( wine_nx_gyro[2], &vx, &vy )) return 0; }
++        if (joycon == 0) { if (!gyro_read( wine_nx_gyro[1], &vx, &vy )) return 0; }
++        else if (joycon == 1) { if (!gyro_read( wine_nx_gyro[2], &vx, &vy )) return 0; }
 +        else
 +        {
 +            if (!gyro_read( wine_nx_gyro[1], &lx, &ly ) || !gyro_read( wine_nx_gyro[2], &vx, &vy )) return 0;
@@ -188,7 +188,7 @@ LGPL-2.1-or-later, as the file it changes.
 +        vx *= ramp;
 +        vy *= ramp;
 +    }
-+    scale = (float)profile->gyro_sensitivity / 100.0f;
++    scale = (float)__atomic_load_n( &profile->gyro_sensitivity, __ATOMIC_RELAXED ) / 100.0f;
 +    vx *= scale;
 +    vy *= scale;
 +    if (vx == 0 && vy == 0) return 0;
@@ -220,14 +220,6 @@ LGPL-2.1-or-later, as the file it changes.
  int wine_nx_pointer_poll( int *x, int *y, unsigned int *buttons )
  {
      HidTouchScreenState touch = {0};
-@@ -1106,6 +1242,7 @@ int wine_nx_pointer_poll( int *x, int *y, unsigned int *buttons )
-         hidInitializeTouchScreen();
-         padConfigureInput( 1, HidNpadStyleSet_NpadStandard );
-         padInitializeDefault( &wine_nx_pad );
-+        pthread_once( &wine_nx_gyro_once, gyro_pointer_init );
-         wine_nx_pointer_tick = armGetSystemTick();
-         wine_nx_pointer_ready = 1;
-     }
 @@ -1178,6 +1315,17 @@ int wine_nx_pointer_poll( int *x, int *y, unsigned int *buttons )
          runtime_wheel[1] = max( -7680, min( 7680, runtime_wheel[1] + horizontal * 120 ) );
          wheel_next = now + armNsToTicks( 100000000 );

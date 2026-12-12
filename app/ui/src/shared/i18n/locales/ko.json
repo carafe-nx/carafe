@@ -13,7 +13,9 @@
     },
     "groups": {
       "dxvk": "DXVK 옵션",
-      "fex": "FEX 옵션"
+      "fex": "FEX 옵션",
+      "sensitivity": "감도",
+      "gyro": "자이로"
     },
     "pages": {
       "dxvk-memory": "메모리",

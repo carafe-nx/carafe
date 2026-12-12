@@ -484,9 +484,9 @@ mod tests {
             menu.lines()
                 .filter(|line| line.starts_with("group\t"))
                 .count(),
-            2
+            4
         );
-        assert_eq!(menu.lines().filter(|line| *line == "end").count(), 2);
+        assert_eq!(menu.lines().filter(|line| *line == "end").count(), 4);
     }
 
     #[test]

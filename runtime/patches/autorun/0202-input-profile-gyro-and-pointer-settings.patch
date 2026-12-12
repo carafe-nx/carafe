@@ -5,12 +5,13 @@ LGPL-2.1-or-later, as the file it changes.
 
 --- a/horizon-wine/source/input_profile.c
 +++ b/horizon-wine/source/input_profile.c
-@@ -63,6 +63,11 @@ void input_profile_defaults( struct input_profile *p, int keyboard_auto )
+@@ -63,6 +63,12 @@ void input_profile_defaults( struct input_profile *p, int keyboard_auto )
      p->mode = INPUT_CONTROLLER;
      p->deadzone[0] = p->deadzone[1] = 5;
      p->keyboard_auto = !!keyboard_auto;
 +    p->gyro_mode = 0;     /* off */
 +    p->gyro_button = 0;   /* ZL, for hold to activate */
++    p->gyro_detached = 0; /* also when attached */
 +    p->gyro_joycon = 2;   /* both Joy-Con */
 +    p->pointer_visible = 0; /* as the game wants */
 +    p->gyro_sensitivity = 100;

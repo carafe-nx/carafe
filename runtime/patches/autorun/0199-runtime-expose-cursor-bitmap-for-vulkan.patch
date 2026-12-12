@@ -19,7 +19,7 @@ LGPL-2.1-or-later, as the file it changes.
 +    pthread_mutex_lock( &wine_nx_fb_mutex );
 +    *x = (int)wine_nx_cursor.x;
 +    *y = (int)wine_nx_cursor.y;
-+    visible = wine_nx_cursor_visible;
++    visible = wine_nx_cursor_shown();
 +    pthread_mutex_unlock( &wine_nx_fb_mutex );
 +    if (!visible) return 0;
 +    for (j = 0; j < POINTER_CURSOR_H; j++)
