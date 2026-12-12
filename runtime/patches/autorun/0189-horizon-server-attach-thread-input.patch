@@ -1,0 +1,389 @@
+Carafe: attach thread input queues for cross-thread child windows and AttachThreadInput.
+Matches Windows and upstream Wine (server/window.c:attach_parent_thread and
+server/queue.c:attach_thread_input), and invalidates the replaced shared input object id so
+win32u refreshes its cached TLS input pointer when threads share an input queue.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/dlls/ntdll/unix/horizon.c
++++ b/dlls/ntdll/unix/horizon.c
+@@ -615,6 +615,7 @@
+ #define HORIZON_REQ_GET_THREAD_DESKTOP 183
+ #define HORIZON_REQ_SET_THREAD_DESKTOP 184
+ #define HORIZON_REQ_SET_USER_OBJECT_INFO 185
++#define HORIZON_REQ_ATTACH_THREAD_INPUT 188
+ #define HORIZON_REQ_GET_THREAD_INPUT 189
+ #define HORIZON_REQ_GET_KEY_STATE 191
+ #define HORIZON_REQ_SET_KEY_STATE 192
+@@ -2663,6 +2664,14 @@
+ };
+ 
+ 
++struct horizon_attach_thread_input_request
++{
++    struct horizon_server_request_header header;
++    unsigned int tid_from;
++    unsigned int tid_to;
++    int attach;
++};
++
+ struct horizon_get_thread_input_request
+ {
+     struct horizon_server_request_header header;
+@@ -3936,11 +3945,19 @@
+     unsigned int tid;
+     struct horizon_obj_locator locator;
+     struct horizon_input_shm *shared;
++    struct horizon_thread_input *attached;
+     int caret_hide, caret_state;
+     unsigned char desktop_keystate[256];
+     struct horizon_thread_input *next;
+ };
++struct horizon_input_attach
++{
++    unsigned int tid_from;
++    unsigned int tid_to;
++    struct horizon_input_attach *next;
++};
+ static struct horizon_thread_input *horizon_thread_inputs, *horizon_foreground_input;
++static struct horizon_input_attach *horizon_input_attachments;
+ static struct horizon_input_message *horizon_input_messages;
+ static struct horizon_input_message **horizon_input_messages_tail = &horizon_input_messages;
+ /* update_rawinput_devices: the registrations of the one process that runs. */
+@@ -6574,12 +6591,12 @@
+         offsetof( struct horizon_shared_object, shm ) + sizeof(struct horizon_input_shm) );
+ }
+ 
+-static struct horizon_thread_input *horizon_server_thread_input_locked( unsigned int tid, int create )
++static struct horizon_thread_input *horizon_server_own_thread_input_locked( unsigned int tid, int create )
+ {
+     struct horizon_thread_input *input, *free_input = NULL;
+     struct horizon_shared_object *shared;
+ 
+-    if (!tid) return horizon_foreground_input;
++    if (!tid) return NULL;
+     for (input = horizon_thread_inputs; input; input = input->next)
+     {
+         if (input->tid == tid) return input;
+@@ -6604,10 +6621,180 @@
+         shared->id = input->locator.id = ++horizon_session_next_id;
+     }
+     input->tid = tid;
++    input->attached = NULL;
+     horizon_server_flush_input_locked( input->shared );
+     return input;
+ }
+ 
++static struct horizon_thread_input *horizon_server_resolve_input_locked( struct horizon_thread_input *input )
++{
++    unsigned int guard = 0;
++
++    while (input && input->attached && guard++ < 64) input = input->attached;
++    return input;
++}
++
++static struct horizon_thread_input *horizon_server_thread_input_locked( unsigned int tid, int create )
++{
++    struct horizon_thread_input *input;
++
++    if (!tid) return horizon_foreground_input;
++    if (!(input = horizon_server_own_thread_input_locked( tid, create ))) return NULL;
++    return horizon_server_resolve_input_locked( input );
++}
++
++static void horizon_server_invalidate_input_shm_locked( struct horizon_thread_input *input )
++{
++    struct horizon_shared_object *shared;
++
++    if (!input || !(shared = horizon_server_shared_object_locked( input->locator ))) return;
++    if (shared->id)
++    {
++        shared->id = 0;
++        horizon_server_flush_input_locked( input->shared );
++    }
++}
++
++static void horizon_server_reactivate_input_shm_locked( struct horizon_thread_input *input )
++{
++    struct horizon_shared_object *shared;
++
++    if (!input || !(shared = horizon_server_shared_object_locked( input->locator ))) return;
++    if (!shared->id)
++    {
++        memset( input->shared, 0, sizeof(*input->shared) );
++        shared->id = input->locator.id = ++horizon_session_next_id;
++        horizon_server_flush_input_locked( input->shared );
++    }
++}
++
++static unsigned int horizon_server_attach_thread_input_locked( unsigned int tid_from, unsigned int tid_to )
++{
++    struct horizon_thread_input *from, *to, *old_root, *new_root, *p;
++    struct horizon_input_attach *edge;
++
++    if (!tid_from || !tid_to || tid_from == tid_to) return HORIZON_STATUS_ACCESS_DENIED;
++    if (!(from = horizon_server_own_thread_input_locked( tid_from, 1 )) ||
++        !(to = horizon_server_own_thread_input_locked( tid_to, 1 )))
++        return HORIZON_STATUS_NO_MEMORY;
++    if (!(edge = calloc( 1, sizeof(*edge) ))) return HORIZON_STATUS_NO_MEMORY;
++    edge->tid_from = tid_from;
++    edge->tid_to = tid_to;
++    edge->next = horizon_input_attachments;
++    horizon_input_attachments = edge;
++
++    old_root = horizon_server_resolve_input_locked( from );
++    new_root = horizon_server_resolve_input_locked( to );
++    if (old_root != new_root)
++    {
++        for (p = horizon_thread_inputs; p; p = p->next)
++        {
++            if (!p->tid || p == new_root) continue;
++            if (horizon_server_resolve_input_locked( p ) == old_root) p->attached = new_root;
++        }
++        old_root->attached = new_root;
++        if (horizon_foreground_input == old_root)
++        {
++            horizon_foreground_input = new_root;
++            new_root->shared->foreground = 1;
++            horizon_server_flush_input_locked( new_root->shared );
++        }
++        horizon_server_invalidate_input_shm_locked( old_root );
++    }
++    return HORIZON_STATUS_SUCCESS;
++}
++
++static unsigned int horizon_server_detach_thread_input_locked( unsigned int tid_from, unsigned int tid_to, int releasing )
++{
++    struct horizon_input_attach **ptr, *edge;
++    struct horizon_thread_input *from, *p, *new_root = NULL;
++    unsigned int count = 0;
++
++    for (ptr = &horizon_input_attachments; *ptr;)
++    {
++        edge = *ptr;
++        if (tid_to)
++        {
++            if ((edge->tid_from == tid_from && edge->tid_to == tid_to) ||
++                (edge->tid_from == tid_to && edge->tid_to == tid_from))
++            {
++                count++;
++                if (count == 1)
++                {
++                    *ptr = edge->next;
++                    free( edge );
++                    continue;
++                }
++            }
++        }
++        else if (edge->tid_from == tid_from || edge->tid_to == tid_from)
++        {
++            count++;
++            *ptr = edge->next;
++            free( edge );
++            continue;
++        }
++        ptr = &edge->next;
++    }
++    if (tid_to)
++    {
++        if (!count) return HORIZON_STATUS_INVALID_PARAMETER;
++        if (count > 1) return HORIZON_STATUS_SUCCESS;
++    }
++
++    if (!(from = horizon_server_own_thread_input_locked( tid_from, 0 ))) return HORIZON_STATUS_SUCCESS;
++
++    /* If 'from' was the root for other attached threads, migrate them to a live peer. */
++    if (!from->attached)
++    {
++        for (p = horizon_thread_inputs; p; p = p->next)
++        {
++            if (p->tid && p != from && p->attached == from)
++            {
++                new_root = p;
++                break;
++            }
++        }
++        if (new_root)
++        {
++            new_root->attached = NULL;
++            horizon_server_reactivate_input_shm_locked( new_root );
++            memcpy( new_root->shared, from->shared, sizeof(*new_root->shared) );
++            memcpy( new_root->desktop_keystate, from->desktop_keystate, sizeof(new_root->desktop_keystate) );
++            new_root->caret_hide = from->caret_hide;
++            new_root->caret_state = from->caret_state;
++            horizon_server_flush_input_locked( new_root->shared );
++            if (horizon_foreground_input == from) horizon_foreground_input = new_root;
++            for (p = horizon_thread_inputs; p; p = p->next)
++                if (p->tid && p != new_root && p->attached == from) p->attached = new_root;
++            horizon_server_invalidate_input_shm_locked( from );
++        }
++    }
++
++    if (!releasing)
++    {
++        unsigned int peer_tid = 0;
++
++        for (edge = horizon_input_attachments; edge; edge = edge->next)
++        {
++            if (edge->tid_from == tid_from) { peer_tid = edge->tid_to; break; }
++            if (edge->tid_to == tid_from) { peer_tid = edge->tid_from; break; }
++        }
++        if (peer_tid)
++        {
++            struct horizon_thread_input *peer = horizon_server_thread_input_locked( peer_tid, 0 );
++            from->attached = (peer && peer != from) ? peer : NULL;
++            if (!from->attached) horizon_server_reactivate_input_shm_locked( from );
++        }
++        else
++        {
++            from->attached = NULL;
++            horizon_server_reactivate_input_shm_locked( from );
++        }
++    }
++    return HORIZON_STATUS_SUCCESS;
++}
++
+ static struct horizon_input_shm *horizon_server_input_shared_locked( unsigned int tid )
+ {
+     struct horizon_thread_input *input = horizon_server_thread_input_locked( tid, !!tid );
+@@ -6627,11 +6814,14 @@
+ {
+     struct horizon_thread_input *input;
+ 
+-    if (!tid || !(input = horizon_server_thread_input_locked( tid, 0 ))) return;
++    if (!tid) return;
++    horizon_server_detach_thread_input_locked( tid, 0, 1 );
++    if (!(input = horizon_server_own_thread_input_locked( tid, 0 ))) return;
+     if (horizon_foreground_input == input) horizon_foreground_input = NULL;
+     memset( input->shared, 0, sizeof(*input->shared) );
+     memset( input->desktop_keystate, 0, sizeof(input->desktop_keystate) );
+     input->tid = input->caret_hide = input->caret_state = 0;
++    input->attached = NULL;
+     horizon_server_shared_object_locked( input->locator )->id = 0;
+     horizon_server_flush_input_locked( input->shared );
+ }
+@@ -9228,6 +9418,22 @@
+     return horizon_server_write_status( connection->reply_fd, status );
+ }
+ 
++static void horizon_server_attach_parent_thread_locked( const struct horizon_user_window *window, int attach )
++{
++    struct horizon_server_object *desktop;
++    struct horizon_user_window *parent;
++
++    if (!window || !window->parent || !window->tid) return;
++    if (!(desktop = horizon_server_find_handle_object_locked( window->desktop_handle, HORIZON_SERVER_OBJECT_DESKTOP )))
++        return;
++    if (window->parent == desktop->desktop_top_window || window->parent == desktop->desktop_msg_window)
++        return;
++    if (!(parent = horizon_server_find_window_locked( window->parent )) || !parent->tid || parent->tid == window->tid)
++        return;
++    if (attach) horizon_server_attach_thread_input_locked( window->tid, parent->tid );
++    else horizon_server_detach_thread_input_locked( window->tid, parent->tid, 0 );
++}
++
+ static unsigned int horizon_server_create_window_locked( unsigned int parent_handle,
+                                                          unsigned int owner_handle,
+                                                          unsigned int atom,
+@@ -9324,6 +9530,7 @@
+         if (horizon_server_is_desktop_class( class )) desktop->desktop_top_window = handle;
+         else if (horizon_server_is_message_class( class )) desktop->desktop_msg_window = handle;
+     }
++    else horizon_server_attach_parent_thread_locked( window, 1 );
+ 
+     *ret = window;
+     return HORIZON_STATUS_SUCCESS;
+@@ -9398,6 +9605,7 @@
+             continue;
+         }
+         *ptr = window->next;
++        horizon_server_attach_parent_thread_locked( window, 0 );
+         horizon_message_queue_drop( &horizon_posted_messages, window->tid, window->handle );
+         horizon_win_timers_drop( &horizon_timers, window->tid, window->handle );
+         if (horizon_clip_window_destroyed( &horizon_clipboard, window->handle )) horizon_server_clipboard_notify_locked();
+@@ -9996,7 +10204,9 @@
+     if (!window->parent) return HORIZON_STATUS_INVALID_PARAMETER;
+     for (ptr = parent; ptr; ptr = ptr->parent ? horizon_server_find_window_locked( ptr->parent ) : NULL)
+         if (ptr == window) return HORIZON_STATUS_INVALID_PARAMETER;
++    horizon_server_attach_parent_thread_locked( window, 0 );
+     window->parent = parent->handle;
++    horizon_server_attach_parent_thread_locked( window, 1 );
+     horizon_server_link_window_locked( window, HORIZON_LINK_TOP );
+     return HORIZON_STATUS_SUCCESS;
+ }
+@@ -10910,6 +11120,21 @@
+     return horizon_server_write_reply( connection->reply_fd, &reply, sizeof(reply), NULL, 0 );
+ }
+ 
++static int horizon_server_handle_attach_thread_input( struct horizon_server_connection *connection,
++                                                      const unsigned char *message )
++{
++    const struct horizon_attach_thread_input_request *request = (const void *)message;
++    unsigned int status;
++
++    pthread_mutex_lock( &horizon_server_objects_mutex );
++    if (request->attach)
++        status = horizon_server_attach_thread_input_locked( request->tid_from, request->tid_to );
++    else
++        status = horizon_server_detach_thread_input_locked( request->tid_from, request->tid_to, 0 );
++    pthread_mutex_unlock( &horizon_server_objects_mutex );
++    return horizon_server_write_status( connection->reply_fd, status );
++}
++
+ static int horizon_server_handle_get_thread_input( struct horizon_server_connection *connection,
+                                                   const unsigned char *message )
+ {
+@@ -10941,10 +11166,13 @@
+         reply.header.error = HORIZON_STATUS_NO_MEMORY;
+     else
+     {
+-        previous = horizon_foreground_input;
+-        reply.previous = previous ? previous->shared->active : 0;
+-        reply.send_msg_old = reply.previous && previous->tid != connection->tid;
+-        reply.send_msg_new = input->tid != connection->tid;
++        {
++            struct horizon_thread_input *current_input = horizon_server_thread_input_locked( connection->tid, 1 );
++            previous = horizon_foreground_input;
++            reply.previous = previous ? previous->shared->active : 0;
++            reply.send_msg_old = reply.previous && previous != current_input;
++            reply.send_msg_new = input != current_input;
++        }
+         if (previous && previous != input)
+         {
+             previous->shared->foreground = 0;
+@@ -10971,7 +11199,7 @@
+     pthread_mutex_lock( &horizon_server_objects_mutex );
+     if (request->handle && !(window = horizon_server_find_window_locked( request->handle )))
+         reply.header.error = HORIZON_STATUS_INVALID_HANDLE;
+-    else if (request->handle && window->tid != connection->tid)
++    else if (request->handle && horizon_server_thread_input_locked( window->tid, 1 ) != horizon_server_thread_input_locked( connection->tid, 1 ))
+         reply.header.error = HORIZON_STATUS_ACCESS_DENIED;
+     else if (!(input = horizon_server_input_shared_locked( connection->tid )))
+         reply.header.error = HORIZON_STATUS_NO_MEMORY;
+@@ -10998,7 +11226,7 @@
+     pthread_mutex_lock( &horizon_server_objects_mutex );
+     if (request->handle && !(window = horizon_server_find_window_locked( request->handle )))
+         reply.header.error = HORIZON_STATUS_INVALID_HANDLE;
+-    else if (request->handle && window->tid != connection->tid)
++    else if (request->handle && horizon_server_thread_input_locked( window->tid, 1 ) != horizon_server_thread_input_locked( connection->tid, 1 ))
+         reply.header.error = HORIZON_STATUS_ACCESS_DENIED;
+     else if (!(input = horizon_server_input_shared_locked( connection->tid )))
+         reply.header.error = HORIZON_STATUS_NO_MEMORY;
+@@ -11028,7 +11256,7 @@
+     pthread_mutex_lock( &horizon_server_objects_mutex );
+     if (request->handle && !(window = horizon_server_find_window_locked( request->handle )))
+         reply.header.error = HORIZON_STATUS_INVALID_HANDLE;
+-    else if (request->handle && window->tid != connection->tid)
++    else if (request->handle && horizon_server_thread_input_locked( window->tid, 1 ) != horizon_server_thread_input_locked( connection->tid, 1 ))
+         reply.header.error = HORIZON_STATUS_ACCESS_DENIED;
+     else if (!(owner = horizon_server_thread_input_locked( connection->tid, 1 )))
+         reply.header.error = HORIZON_STATUS_NO_MEMORY;
+@@ -19114,6 +19342,9 @@
+         case HORIZON_REQ_SET_USER_OBJECT_INFO:
+             status = horizon_server_handle_set_user_object_info( connection, message );
+             break;
++        case HORIZON_REQ_ATTACH_THREAD_INPUT:
++            status = horizon_server_handle_attach_thread_input( connection, message );
++            break;
+         case HORIZON_REQ_GET_THREAD_INPUT:
+             status = horizon_server_handle_get_thread_input( connection, message );
+             break;
