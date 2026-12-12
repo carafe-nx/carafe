@@ -1,0 +1,84 @@
+Carafe: a memory syscall that faults on an SMC-protected guest page while its thread holds
+ThreadCreationMutex no longer deadlocks in BTCpuResetToConsistentState. wow64 NtProtectVirtualMemory
+writes old_prot into the guest's self-modifying code, which faults while the mutex is held.
+MIT, as the file it changes.
+
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -140,6 +140,10 @@
+ std::optional<FEX::Windows::ImageTracker> ImageTracker;
+ 
+ std::mutex ThreadCreationMutex;
++// Carafe: set while this thread holds ThreadCreationMutex across a memory syscall (the BTCpuNotify* before/after
++// pairs). The syscall can write guest memory FEX write-protects for SMC tracking (VirtualProtect's old-protect
++// pointer inside self-modifying code); the fault handler must then not lock the mutex again.
++std::atomic<void*> ThreadCreationMutexOwner {nullptr};
+ // Map of TIDs to their FEX thread state, `ThreadCreationMutex` must be locked when accessing
+ std::unordered_map<DWORD, FEXCore::Core::InternalThreadState*> Threads;
+ 
+@@ -947,7 +951,10 @@
+     }
+ 
+     if (Thread) {
+-      std::scoped_lock Lock(ThreadCreationMutex);
++      std::unique_lock Lock(ThreadCreationMutex, std::defer_lock);
++      if (ThreadCreationMutexOwner.load() != NtCurrentTeb()) {
++        Lock.lock();
++      }
+       FEXCORE_PROFILE_INSTANT_INCREMENT(Thread, AccumulatedSMCCount, 1);
+       if (Exception->ExceptionInformation[0] == 1 && InvalidationTracker->HandleRWXAccessViolation(Thread, Context->Pc, FaultAddress)) {
+         if (CTX->IsAddressInCodeBuffer(Thread, Context->Pc) && !CTX->IsCurrentBlockSingleInst(Thread) &&
+@@ -1024,11 +1031,13 @@
+ void BTCpuNotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot, BOOL After, ULONG Status) {
+   if (!After) {
+     ThreadCreationMutex.lock();
++    ThreadCreationMutexOwner = NtCurrentTeb();
+   } else {
+     // MEM_RESET(_UNDO) ignores the passed permissions
+     if (!Status && !(Type & (MEM_RESET | MEM_RESET_UNDO))) {
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), Prot);
+     }
++    ThreadCreationMutexOwner = nullptr;
+     ThreadCreationMutex.unlock();
+   }
+ }
+@@ -1036,10 +1045,12 @@
+ void BTCpuNotifyMemoryProtect(void* Address, SIZE_T Size, ULONG NewProt, BOOL After, ULONG Status) {
+   if (!After) {
+     ThreadCreationMutex.lock();
++    ThreadCreationMutexOwner = NtCurrentTeb();
+   } else {
+     if (!Status) {
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), NewProt);
+     }
++    ThreadCreationMutexOwner = nullptr;
+     ThreadCreationMutex.unlock();
+   }
+ }
+@@ -1047,10 +1058,12 @@
+ void BTCpuNotifyMemoryFree(void* Address, SIZE_T Size, ULONG FreeType, BOOL After, ULONG Status) {
+   if (!After) {
+     ThreadCreationMutex.lock();
++    ThreadCreationMutexOwner = NtCurrentTeb();
+   } else {
+     if (!Status) {
+       InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), true);
+     }
++    ThreadCreationMutexOwner = nullptr;
+     ThreadCreationMutex.unlock();
+   }
+ }
+@@ -1064,11 +1077,13 @@
+ void BTCpuNotifyUnmapViewOfSection(void* Address, BOOL After, ULONG Status) {
+   if (!After) {
+     ThreadCreationMutex.lock();
++    ThreadCreationMutexOwner = NtCurrentTeb();
+     auto [Start, Size] = InvalidationTracker->InvalidateContainingSection(reinterpret_cast<uint64_t>(Address), true);
+     if (Size) {
+       HandleImageUnmap(Start, Size);
+     }
+   } else {
++    ThreadCreationMutexOwner = nullptr;
+     ThreadCreationMutex.unlock();
+   }
+ }

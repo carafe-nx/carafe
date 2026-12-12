@@ -1,0 +1,21 @@
+Carafe: map 32-bit DYNAMIC_BASE DLLs top-down when the server gave no map address, so Wine's x86
+DLLs (linked at 0x10000000) leave that address free for the program, as on Windows. Zero Infinity
+reserves 0x10000000 and failed with STATUS_CONFLICTING_ADDRESSES because USER32 sat there.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -4022,6 +4022,13 @@
+     {
+         base = wine_server_get_ptr( image_info->base );
+         if ((ULONG_PTR)base != image_info->base) base = NULL;
++#ifdef __SWITCH__
++        /* Carafe: wineserver gives every DYNAMIC_BASE DLL a high map address before it
++         * is mapped; the Horizon server does not. Without one, Wine's own x86 DLLs
++         * (all linked at 0x10000000) took 0x10000000 first, which programs expect to
++         * be free as on Windows. Place them top-down instead. */
++        if (top_down && image_info->machine == IMAGE_FILE_MACHINE_I386) base = NULL;
++#endif
+     }
+ #ifdef __SWITCH__
+     horizon_trace( "[IV] map_image_view size=0x%lx map_addr=0x%llx base=0x%llx try_base=%p top_down=%d",
