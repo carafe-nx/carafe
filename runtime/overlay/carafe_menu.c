@@ -1386,14 +1386,28 @@ static bool keyboardMode(void) {
     return setting->current >= 0 && strcmp(setting->values[setting->current].text, "2") == 0;
 }
 
+/* The settings of the section along the top of the map. Four fit; the rest scroll in as the focus
+ * moves past the ends (g_strip_off is the first one shown). */
+static int g_strip_off;
+static int g_strip_total;
+
 static int stripItems(int* indices) {
-    int count = 0;
+    int all[32];
+    int total = 0;
     const CarafeSection* section = tabSection(g_tab);
-    for (int i = 0; section != NULL && i < section->row_count && count < 4; i++) {
+    for (int i = 0; section != NULL && i < section->row_count && total < 32; i++) {
         if (section->rows[i].kind == CarafeRowSetting
             && carafeSettingVisible(g_catalog, &g_catalog->settings[section->rows[i].index])) {
-            indices[count++] = section->rows[i].index;
+            all[total++] = section->rows[i].index;
         }
+    }
+    g_strip_total = total;
+    if (g_strip_off > total - 4) {
+        g_strip_off = total > 4 ? total - 4 : 0;
+    }
+    int count = 0;
+    for (int i = g_strip_off; i < total && count < 4; i++) {
+        indices[count++] = all[i];
     }
     return count;
 }
@@ -1838,8 +1852,12 @@ static void pressPad(unsigned int down) {
         }
         if (down & OSK_LEFT && g_pad_focus > 0) {
             g_pad_focus--;
+        } else if (down & OSK_LEFT && g_strip_off > 0) {
+            g_strip_off--;
         } else if (down & OSK_RIGHT && g_pad_focus < strips - 1) {
             g_pad_focus++;
+        } else if (down & OSK_RIGHT && g_strip_off + strips < g_strip_total) {
+            g_strip_off++;
         } else if (down & OSK_DOWN) {
             g_pad_focus = STRIP_MAX;
         } else if (down & OSK_A) {
@@ -2031,7 +2049,15 @@ static CarafeMenuAction tap(int x, int y) {
     case HitStrip: {
         int strip[4];
         int strips = stripItems(strip);
-        if (hit.value < strips) {
+        if (hit.value < 0) {
+            if (g_strip_off > 0) {
+                g_strip_off--;
+            }
+        } else if (hit.value >= STRIP_MAX) {
+            if (g_strip_off + strips < g_strip_total) {
+                g_strip_off++;
+            }
+        } else if (hit.value < strips) {
             if (g_pad_focus == hit.value) {
                 stepSetting(strip[hit.value], 1);
             }
@@ -2562,6 +2588,14 @@ static void drawPad(CarafeImage* picture) {
         CarafeTextStyle val = { 15, CarafeBold, 52, focus ? CARAFE_COLOR_PRIMARY_INK : CARAFE_COLOR_INK, false };
         carafeDrawLine(picture, value, &val, x + width - 14 - vw, 104, 0);
         addHit(HitStrip, i, x, 104, width, 52);
+    }
+    if (g_strip_off > 0) {
+        carafeDrawText(picture, "<", 20, CarafeBold, 52, 116, CARAFE_COLOR_LABEL);
+        addHit(HitStrip, -1, 36, 104, 36, 52);
+    }
+    if (g_strip_off + strips < g_strip_total) {
+        carafeDrawText(picture, ">", 20, CarafeBold, 1216, 116, CARAFE_COLOR_LABEL);
+        addHit(HitStrip, STRIP_MAX, 1208, 104, 36, 52);
     }
     bool pad = !keyboardMode();
     int left[16];

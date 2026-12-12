@@ -40,7 +40,13 @@ export function SettingsEditor({ value, onChange, withRegistry = false }: Settin
       </nav>
       <section className={styles.content} aria-label={section ? t(section.name) : undefined}>
         {current === "controls" ? (
-          <InputEditor value={value.input} onChange={(input) => onChange({ ...value, input })} />
+          <InputEditor
+            value={value.input}
+            onChange={(input) => onChange({ ...value, input })}
+            catalog={catalog ?? undefined}
+            settings={value}
+            onSettingsChange={onChange}
+          />
         ) : null}
         {current === "graphics" ? (
           <GraphicsEditor

@@ -1,0 +1,16 @@
+Carafe: add gyro pointer and pointer-visibility fields to struct input_profile.
+Stores the gyro mode, hold button, detached-only flag, Joy-Con selector, sensitivity percent,
+and pointer visibility mode in the input profile.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/horizon-wine/source/input_profile.h
++++ b/horizon-wine/source/input_profile.h
+@@ -24,6 +24,8 @@ struct input_profile
+ {
+     struct input_binding pad[INPUT_SOURCE_COUNT], keys[INPUT_SOURCE_COUNT];
+     int mode, deadzone[2], keyboard_auto;
++    int gyro_mode, gyro_button, gyro_detached, gyro_joycon, pointer_visible;
++    int gyro_sensitivity;  /* percent */
+     unsigned int left_inherit;
+ };
+ struct input_pad { uint64_t buttons; int axis[4]; };

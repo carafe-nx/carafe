@@ -136,7 +136,7 @@ function(carafe_add_overlay)
         "${CARAFE_MENU_FILE}"
         "${CARAFE_REGISTRY_FILE}"
         PROPERTIES
-            INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/source;$ENV{DEVKITPRO}/portlibs/switch/include/SDL2"
+            INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}/carafe-patched/horizon-wine/source;${CMAKE_SOURCE_DIR}/source;$ENV{DEVKITPRO}/portlibs/switch/include/SDL2"
             COMPILE_DEFINITIONS _REENTRANT
     )
     foreach(symbol IN LISTS CARAFE_WRAPPED_SYMBOLS)
