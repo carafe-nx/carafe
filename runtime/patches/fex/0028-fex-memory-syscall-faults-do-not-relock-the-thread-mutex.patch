@@ -1,0 +1,15 @@
+Carafe: a memory syscall that faults on an SMC-protected guest page while its thread holds
+ThreadCreationMutex no longer deadlocks in BTCpuResetToConsistentState. wow64 NtProtectVirtualMemory
+writes old_prot into the guest's self-modifying code, which faults while the mutex is held.
+MIT, as the file it changes.
+
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -139,6 +139,6 @@
+ std::optional<FEX::Windows::OvercommitTracker> OvercommitTracker;
+ std::optional<FEX::Windows::ImageTracker> ImageTracker;
+ 
+-std::mutex ThreadCreationMutex;
++std::recursive_mutex ThreadCreationMutex;
+ // Map of TIDs to their FEX thread state, `ThreadCreationMutex` must be locked when accessing
+ std::unordered_map<DWORD, FEXCore::Core::InternalThreadState*> Threads;

@@ -1,0 +1,132 @@
+Carafe: under MTrack on Horizon, a code page that keeps taking write faults stops being re-armed.
+After 16 faults it joins the natively written intervals, so the frontend gives its blocks full SMC checks
+instead of paying a fault, an invalidation and a recompile for every guest write to that page. Packers
+that keep writable data on the same page as the loop that writes it otherwise stall.
+MIT, as the file it changes.
+
+--- a/Source/Windows/Common/InvalidationTracker.h
++++ b/Source/Windows/Common/InvalidationTracker.h
+@@ -61,11 +61,23 @@
+   ULONG GetTrapProt(uint64_t Address) const;
+   ULONG GetUntrapProt(uint64_t Address) const;
+ 
++#ifdef FEX_HORIZON
++  void ClearHotPages(uint64_t Start, uint64_t Size);
++#endif
++
+   FEXCore::IntervalList<uint64_t> XIntervals;
+   FEXCore::IntervalList<uint64_t> RWXIntervals;
+ #ifdef FEX_HORIZON
++  static constexpr size_t HotPageSlots = 512;
++  static constexpr uint32_t HotPageFaults = 16;
++  struct HotPageSlot {
++    uint64_t Page;
++    uint32_t Count;
++  };
+   FEXCore::IntervalList<uint64_t> NativeWriteIntervals;
+   bool PermissionSMC {};
++  std::mutex HotPagesLock;
++  HotPageSlot HotPages[HotPageSlots] {};
+ #endif
+   std::shared_mutex IntervalsLock;
+   FEXCore::Context::Context& CTX;
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -199,11 +199,16 @@
+   InvalidateIntervalInternal(SectionBase, SectionSize);
+ 
+   if (Free) {
+-    std::unique_lock Lock(IntervalsLock);
+-    XIntervals.Remove({SectionBase, SectionBase + SectionSize});
+-    RWXIntervals.Remove({SectionBase, SectionBase + SectionSize});
++    {
++      std::unique_lock Lock(IntervalsLock);
++      XIntervals.Remove({SectionBase, SectionBase + SectionSize});
++      RWXIntervals.Remove({SectionBase, SectionBase + SectionSize});
+ #ifdef FEX_HORIZON
+-    NativeWriteIntervals.Remove({SectionBase, SectionBase + SectionSize});
++      NativeWriteIntervals.Remove({SectionBase, SectionBase + SectionSize});
++#endif
++    }
++#ifdef FEX_HORIZON
++    ClearHotPages(SectionBase, SectionSize);
+ #endif
+   }
+ 
+@@ -231,11 +236,16 @@
+   }
+ 
+   if (Free) {
+-    std::unique_lock Lock(IntervalsLock);
+-    XIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
+-    RWXIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
++    {
++      std::unique_lock Lock(IntervalsLock);
++      XIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
++      RWXIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
+ #ifdef FEX_HORIZON
+-    NativeWriteIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
++      NativeWriteIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
++#endif
++    }
++#ifdef FEX_HORIZON
++    ClearHotPages(AlignedBase, AlignedSize);
+ #endif
+   }
+ }
+@@ -263,6 +273,23 @@
+       // Invalidate, then unprotect the faulting page with the compilation lock held to ensure that any racing invalidations are not dropped.
+ #ifdef FEX_HORIZON
+       if (!FEXCore::Allocator::HorizonProtectCode(FaultAddress & FEXCore::Utils::FEX_PAGE_MASK, false)) return false;
++      if (PermissionSMC) {
++        const uint64_t Page = FaultAddress & FEXCore::Utils::FEX_PAGE_MASK;
++        bool Promote = false;
++        {
++          std::scoped_lock HotLock(HotPagesLock);
++          auto& Slot = HotPages[(Page >> 12) % HotPageSlots];
++          if (Slot.Page != Page) {
++            Slot.Page = Page;
++            Slot.Count = 0;
++          }
++          Promote = ++Slot.Count == HotPageFaults;
++        }
++        if (Promote) {
++          std::unique_lock Lock(IntervalsLock);
++          NativeWriteIntervals.Insert({Page, Page + FEXCore::Utils::FEX_PAGE_SIZE});
++        }
++      }
+ #else
+       ULONG TmpProt;
+       void* TmpAddress = reinterpret_cast<void*>(FaultAddress);
+@@ -275,5 +302,31 @@
+   }
+   return false;
+ }
++
++#ifdef FEX_HORIZON
++void InvalidationTracker::ClearHotPages(uint64_t Start, uint64_t Size) {
++  if (!Size) {
++    return;
++  }
++  std::scoped_lock HotLock(HotPagesLock);
++  if (Size >= HotPageSlots * FEXCore::Utils::FEX_PAGE_SIZE) {
++    for (auto& Slot : HotPages) {
++      Slot = {};
++    }
++    return;
++  }
++  const uint64_t PageStart = Start & FEXCore::Utils::FEX_PAGE_MASK;
++  const uint64_t End = Size > std::numeric_limits<uint64_t>::max() - Start ? std::numeric_limits<uint64_t>::max() : Start + Size;
++  for (uint64_t Page = PageStart; Page < End; Page += FEXCore::Utils::FEX_PAGE_SIZE) {
++    auto& Slot = HotPages[(Page >> 12) % HotPageSlots];
++    if (Slot.Page == Page) {
++      Slot = {};
++    }
++    if (Page > std::numeric_limits<uint64_t>::max() - FEXCore::Utils::FEX_PAGE_SIZE) {
++      break;
++    }
++  }
++}
++#endif
+ 
+ bool InvalidationTracker::BeginUntrackedWriteLocked(uint64_t Address, uint64_t Size) {
