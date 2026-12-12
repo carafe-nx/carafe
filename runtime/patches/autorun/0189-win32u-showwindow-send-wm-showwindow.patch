@@ -1,0 +1,37 @@
+Carafe: still send WM_SHOWWINDOW when fullscreen promotion turns SW_SHOW into SW_SHOWMAXIMIZED.
+Carafe promotes SW_SHOW, SW_SHOWNORMAL, and SW_SHOWDEFAULT to SW_SHOWMAXIMIZED for fullscreen
+game windows, which caused the downstream cmd != SW_SHOWMAXIMIZED check to skip WM_SHOWWINDOW.
+Games that show or initialize child rendering windows inside WM_SHOWWINDOW stay hidden without it.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -5000,6 +5000,7 @@
+     BOOL was_visible = (style & WS_VISIBLE) != 0;
+     BOOL show_flag = TRUE;
+     BOOL nx_fullscreen = FALSE;
++    BOOL nx_promoted = FALSE;
+     RECT newPos = {0, 0, 0, 0};
+     UINT new_swp, swp = 0, context;
+ 
+@@ -5023,7 +5024,10 @@
+         get_class_long( hwnd, GCW_ATOM, FALSE ) == LOWORD(DIALOG_CLASS_ATOM))
+         __atomic_add_fetch( &wine_nx_dialogs_shown, 1, __ATOMIC_RELAXED );
+     if (nx_fullscreen && (cmd == SW_SHOW || cmd == SW_SHOWNORMAL || cmd == SW_SHOWDEFAULT))
++    {
+         cmd = SW_SHOWMAXIMIZED;
++        nx_promoted = TRUE;
++    }
+ #endif
+ 
+     if ((!(style & (WS_POPUP | WS_CHILD))
+@@ -5111,7 +5115,8 @@
+     }
+ #endif
+ 
+-    if ((show_flag != was_visible || cmd == SW_SHOWNA) && cmd != SW_SHOWMAXIMIZED && !(swp & SWP_STATECHANGED))
++    if ((show_flag != was_visible || cmd == SW_SHOWNA) &&
++        (nx_promoted || (cmd != SW_SHOWMAXIMIZED && !(swp & SWP_STATECHANGED))))
+     {
+         send_message( hwnd, WM_SHOWWINDOW, show_flag, 0 );
+         if (!is_window( hwnd )) goto done;
