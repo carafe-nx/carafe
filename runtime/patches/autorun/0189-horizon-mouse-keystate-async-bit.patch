@@ -1,0 +1,19 @@
+Carafe: preserve the GetAsyncKeyState pressed-since bit (0x40) for mouse buttons.
+Matches upstream Wine (server/queue.c) and keyboard handling in horizon.c: set 0xc0
+on mouse button down and clear only 0x80 on button up so GetAsyncKeyState(VK_LBUTTON/
+VK_RBUTTON) reports clicks that occurred since the previous poll.
+LGPL-2.1-or-later, as the file it changes.
+
+--- a/dlls/ntdll/unix/horizon.c
++++ b/dlls/ntdll/unix/horizon.c
+@@ -10760,8 +10760,8 @@
+             if (!(flags & event->flag)) continue;
+             if (event->down) horizon_mouse_buttons |= event->mk;
+             else horizon_mouse_buttons &= ~event->mk;
+-            if (input) input->keystate[event->vk] = event->down ? 0x80 : 0;
+-            desktop->keystate[event->vk] = event->down ? 0x80 : 0;
++            if (input) input->keystate[event->vk] = event->down ? (input->keystate[event->vk] | 0x80) : (input->keystate[event->vk] & ~0x80);
++            desktop->keystate[event->vk] = event->down ? (desktop->keystate[event->vk] | 0xc0) : (desktop->keystate[event->vk] & ~0x80);
+             if (!legacy) continue;
+             if ((status = horizon_server_queue_mouse_locked( target, event->msg,
+                                                              horizon_mouse_buttons, x, y, time,
