@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -9,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 IMAGE_FILE_MACHINE_I386 = 0x014C
 IMAGE_NT_OPTIONAL_HDR32_MAGIC = 0x010B
@@ -188,18 +191,18 @@ def find_nop_matches(path: Path, objdump: str, data: bytes, export_dir_off: int 
     return matches
 
 
-def process_dll(path: Path, objdump: str, check_only: bool) -> tuple[str, bool, int]:
+def process_dll(path: Path, objdump: str, check_only: bool) -> tuple[Path, bool, int]:
     data = path.read_bytes()
     pe = parse_pe32(data)
     if pe is None:
-        return path.name, False, 0
+        return path, False, 0
     if b'\x0f\x1f' not in data:
-        return path.name, True, 0
+        return path, True, 0
     matches = find_nop_matches(path, objdump, data, pe['export_dir_off'])
     if not matches:
-        return path.name, True, 0
+        return path, True, 0
     if check_only:
-        return path.name, True, len(matches)
+        return path, True, len(matches)
     reloc_rvas = collect_reloc_rvas(data, pe['sections'], pe['reloc_rva'], pe['reloc_size'])
     buf = bytearray(data)
     for va, length, insn_bytes in matches:
@@ -220,13 +223,50 @@ def process_dll(path: Path, objdump: str, check_only: bool) -> tuple[str, bool, 
     remaining = find_nop_matches(path, objdump, new_data, pe['export_dir_off'])
     if remaining:
         raise RuntimeError(f'{path}: {len(remaining)} 0F 1F NOPs remained after patching')
-    return path.name, True, len(matches)
+    return path, True, len(matches)
+
+
+def update_manifest(manifest_path: Path, modified_paths: list[Path]) -> int:
+    if not modified_paths:
+        return 0
+    resolved_manifest = manifest_path.resolve()
+    wine_dir = resolved_manifest.parent.parent
+    manifest = json.loads(resolved_manifest.read_text(encoding='utf-8'))
+    entries: dict[str, dict] = {}
+    for entry in manifest['files']:
+        folder = entry['path'].strip('/')
+        key = f'{folder}/{entry["name"]}' if folder else entry['name']
+        entries[key] = entry
+    updated = 0
+    for dll_path in modified_paths:
+        try:
+            rel = dll_path.resolve().relative_to(wine_dir).as_posix()
+        except ValueError:
+            continue
+        entry = entries.get(rel)
+        if entry is None:
+            continue
+        data = dll_path.read_bytes()
+        entry['size'] = len(data)
+        entry['sha256'] = hashlib.sha256(data).hexdigest()
+        if 'compressed' in entry:
+            packed = zlib.compress(data, 9)
+            entry['compressed']['size'] = len(packed)
+            entry['compressed']['sha256'] = hashlib.sha256(packed).hexdigest()
+        updated += 1
+    if updated:
+        resolved_manifest.write_text(
+            json.dumps(manifest, indent=1, ensure_ascii=False) + '\n',
+            encoding='utf-8',
+        )
+    return updated
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description='Flatten 0F 1F multi-byte NOPs in i386 PE DLLs.')
     parser.add_argument('paths', nargs='+', help='syswow64 directory or .dll files')
     parser.add_argument('--objdump', help='path to objdump / llvm-objdump')
+    parser.add_argument('--manifest', help='path to horizon-dlls/manifest.json to update')
     parser.add_argument('--check', action='store_true', help='verify zero 0F 1F NOPs without modifying files')
     args = parser.parse_args()
 
@@ -235,21 +275,26 @@ def main() -> int:
     pe32_count = 0
     modified_dlls = 0
     total_nops = 0
+    modified_paths: list[Path] = []
     workers = min(8, os.cpu_count() or 4)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(lambda dll: process_dll(dll, objdump, args.check), dlls))
-    for name, is_pe32, count in results:
+    for dll_path, is_pe32, count in results:
         if not is_pe32:
             continue
         pe32_count += 1
         if count:
             modified_dlls += 1
             total_nops += count
-            if name.lower() in ('user32.dll', 'kernel32.dll', 'ntdll.dll'):
-                print(f'{name}: {count} 0F 1F NOPs')
+            modified_paths.append(dll_path)
+            if dll_path.name.lower() in ('user32.dll', 'kernel32.dll', 'ntdll.dll'):
+                print(f'{dll_path.name}: {count} 0F 1F NOPs')
     if args.check:
         print(f'checked {pe32_count} PE32 DLLs: {total_nops} 0F 1F NOPs in {modified_dlls} files')
         return 1 if total_nops else 0
+    if args.manifest:
+        updated_entries = update_manifest(Path(args.manifest), modified_paths)
+        print(f'updated {updated_entries} entries in {args.manifest}')
     print(f'flattened {total_nops} 0F 1F NOPs across {modified_dlls}/{pe32_count} PE32 DLLs')
     return 0
 

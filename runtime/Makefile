@@ -210,7 +210,7 @@ layout-files: wine pe fex dxvk loader $(MONO_ARCHIVE)
 	python3 $(CURDIR)/dshow/add-directshow-filters.py $(OUT)/romfs
 	cp -r $(SWITCH)/stage/switch/. $(OUT)/romfs/switch/
 	python3 $(CURDIR)/dxvk/use-dxvk.py $(OUT)/romfs $(DXVK_BUILD) $(DXVK_SRC)
-	python3 $(CURDIR)/wine-pe/flatten-i386-nops.py $(OUT)/romfs/switch/wine/drive_c/windows/syswow64
+	python3 $(CURDIR)/wine-pe/flatten-i386-nops.py --manifest $(OUT)/romfs/switch/wine/horizon-dlls/manifest.json $(OUT)/romfs/switch/wine/drive_c/windows/syswow64
 	cp $(SWITCH)/wine-nx-runtime.elf $(OUT)/symbols/
 	cp $(ROOT)/assets/switch/NintendoLogo.png $(ROOT)/assets/switch/StartupMovie.gif \
 		$(OUT)/romfs/carafe/loading/
