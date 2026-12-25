@@ -54,8 +54,8 @@ Wine for Horizon OS with Carafe's builds of FEX and DXVK, and Mesa.
 - Text files use LF line endings; patches are stored byte for byte (`.gitattributes`).
 - Commit messages follow Conventional Commits: one line in English, `type(scope): description`.
 - A decision with a reason goes into `docs/decisions/` as a new numbered file, in English.
-- ROADMAP.md: one line per item with a `bug`/`game`/`feature`/`research` tag. Planned items go in priority
-  order, bold while in progress; done items get `[x]` and go to the top of Done.
+- ROADMAP.md: strategic milestones grouped under `In Progress`, `Up Next` and `On the Horizon`, each with
+  `Goal`, `Verification` and `Out of scope`. Smaller bugs live in Issues; completed milestones live in git history.
 
 ## Carafe app (`app/`)
 
