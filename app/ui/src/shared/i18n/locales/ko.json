@@ -276,7 +276,7 @@
     "keysStep3": "파일을 PC로 옮기세요. Hekate에서 Tools → USB Tools → SD Card를 쓰거나 카드를 꺼내면 됩니다.",
     "keysNoLockpick": "CFW 팩에는 보통 Lockpick_RCM이 들어 있습니다. Payloads에 없다면 Lockpick_RCM.bin을 microSD 카드의 <code>bootloader/payloads</code>에 넣으세요.",
     "keysPath": "prod.keys 파일",
-    "keysOk": "필요한 키를 찾았습니다: header_key, key_area_key_application_00.",
+    "keysOk": "필요한 키를 찾았습니다: header_key 및 key_area_key_application_00.",
     "keysMissing": "파일에 다음 키가 없습니다: {{keys}}.",
     "keysPrivacy": "Carafe는 패키징하는 동안에만 키를 읽고 절대 복사하지 않습니다.",
     "libraryTitle": "라이브러리 폴더",
