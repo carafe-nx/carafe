@@ -1,0 +1,32 @@
+title = "carafe gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "nintendo-switch-key-material"
+description = "Nintendo Switch console key material"
+regex = '''(?i)\b(master_key_[0-9a-f]{2}|header_key|titlekek_[0-9a-f]{2}|key_area_key_application_[0-9a-f]{2}|key_area_key_ocean_[0-9a-f]{2}|key_area_key_system_[0-9a-f]{2}|package1_key_[0-9a-f]{2}|package2_key_[0-9a-f]{2}|bis_key_[0-9a-f]{2}|sd_card_kek_source|header_kek_source)\s*=\s*[0-9a-f]{32,64}\b'''
+keywords = [
+  "master_key_",
+  "header_key",
+  "titlekek_",
+  "key_area_key_",
+  "package1_key_",
+  "package2_key_",
+  "bis_key_",
+  "sd_card_kek_source",
+  "header_kek_source",
+]
+
+[[rules]]
+id = "nintendo-switch-prod-keys-file"
+description = "Reference to prod.keys file contents assignment"
+regex = '''(?i)\bprod\.keys\b.*=\s*[0-9a-f]{32,}'''
+keywords = ["prod.keys"]
+
+[[rules]]
+id = "personal-windows-path-leak"
+description = "Hardcoded personal Windows directory path"
+regex = '''(?i)(c:[\\/]users[\\/]|d:[\\/]carafe(?:[\\/]|$))'''
+keywords = ["users", "carafe"]

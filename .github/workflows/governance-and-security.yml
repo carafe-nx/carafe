@@ -1,0 +1,65 @@
+name: Governance and Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: governance-and-security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  governance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Run governance checks
+        run: node tools/check-governance.mjs
+
+      - name: Run governance and guard unit tests
+        run: node --test tools/check-governance.test.mjs .agents/hooks/carafe-guard.test.mjs
+
+      - name: Enforce CORE-08 governance diff gate
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          ALLOW_GOV: ${{ contains(github.event.pull_request.labels.*.name, 'governance-approved') }}
+        run: |
+          if [ "$ALLOW_GOV" = "true" ]; then
+            node tools/check-governance.mjs --diff-base "origin/${BASE_REF}" --allow-governance
+          else
+            node tools/check-governance.mjs --diff-base "origin/${BASE_REF}"
+          fi
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Scan repository for secrets
+        run: docker run --rm -v "${{ github.workspace }}:/repo:ro" -w /repo ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f dir --config tools/linters/gitleaks.toml --no-banner --redact .
+
+  lint-infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Run ShellCheck on git hooks
+        run: docker run --rm -v "${{ github.workspace }}:/mnt:ro" -w /mnt koalaman/shellcheck@sha256:c9a9cafadb136460fb5a362f6d111427486be1762adb3493d80a56a53c1cc00f .githooks/pre-commit
+
+      - name: Run Actionlint on workflows
+        run: docker run --rm -v "${{ github.workspace }}:/repo:ro" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 .github/workflows/governance-and-security.yml

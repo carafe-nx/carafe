@@ -1,0 +1,12 @@
+/AGENTS.md @Deskri
+**/AGENTS.md @Deskri
+/docs/constitution/ @Deskri
+/.agents/hooks.json @Deskri
+/.agents/hooks/ @Deskri
+/.githooks/ @Deskri
+/tools/check-governance.* @Deskri
+/tools/lib/ @Deskri
+/tools/quality-baseline.json @Deskri
+/tools/linters/ @Deskri
+/.github/CODEOWNERS @Deskri
+/.github/workflows/ @Deskri

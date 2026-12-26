@@ -1,9 +1,8 @@
 # Carafe app agent instructions
 
-These instructions apply to `app/` and its subdirectories, together with [../AGENTS.md](../AGENTS.md).
+Apply together with [../AGENTS.md](../AGENTS.md) and [../docs/constitution/01-carafe.md](../docs/constitution/01-carafe.md).
 
-Before changing the app, read [the Carafe app section of docs/development.md](../docs/development.md#carafe-app-app)
-and all following sections. They define the crate boundaries, dependency direction, Rust and TypeScript
-conventions, generated bindings, localization, styles and app checks.
+Before changing the app, read [docs/development.md#carafe-app-app](../docs/development.md#carafe-app-app)
+for crate boundaries, Rust/TypeScript conventions, generated bindings, localization, styles and checks.
 
-For changes to the running window, read "Driving the window" in that document before using the CDP commands.
+For changes to the running window, read "Driving the window" there before using CDP commands.

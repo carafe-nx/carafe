@@ -1,0 +1,30 @@
+{
+  "carafe-guard": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node hooks/carafe-guard.mjs",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node hooks/carafe-guard.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node hooks/carafe-guard.mjs",
+        "timeout": 30
+      }
+    ]
+  }
+}

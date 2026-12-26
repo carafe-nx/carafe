@@ -1,0 +1,7 @@
+#!/bin/sh
+
+if [ -f "tools/check-governance.mjs" ] && command -v node >/dev/null 2>&1; then
+    node tools/check-governance.mjs --staged || exit 1
+fi
+
+exit 0
